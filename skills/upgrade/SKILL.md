@@ -148,6 +148,38 @@ kubectl -n example get statefulset cache -o jsonpath='{.spec.template.spec.initC
 kubectl -n example get pods -l redis.guid.foo/cluster=cache -o custom-columns=NAME:.metadata.name,MANAGER:.spec.initContainers[0].image
 ```
 
+### Volume claims of scaled-away instances
+
+Releases before `spec.storage.whenScaled` set every StatefulSet's
+`persistentVolumeClaimRetentionPolicy.whenScaled` to `Delete`, so
+anything that scaled a StatefulSet to zero deleted every claim. A
+release with the field applies the value of `spec.storage.whenScaled`,
+`Retain` unless the `Redis` says `Delete`, to each StatefulSet it
+reconciles. The API server allows the policy to change on a StatefulSet
+that exists, and the policy is not part of the pod template, so the
+change itself rolls no pod. Check it after the upgrade:
+
+```sh
+kubectl -n example get statefulset cache -o jsonpath='{.spec.persistentVolumeClaimRetentionPolicy}{"\n"}'
+```
+
+To keep the old behavior for a `Redis`, set
+`spec.storage.whenScaled: Delete` on it.
+
+From this release on, each scale-down with `Retain` lists the
+instances it removes in `status.retiredInstances`, and a failover
+skips them until they follow a primary again (see the `troubleshoot`
+skill). The operator decides this from the role, link, and Lease that
+every instance manager reports, so a pod that still runs an older
+instance manager during the roll is treated the same way. Earlier
+releases deleted the claims of scaled-away instances, so no claim from
+before the upgrade needs listing.
+
+A downgrade to a release before `spec.storage.whenScaled` applies
+`whenScaled: Delete` to every StatefulSet again and ignores
+`status.retiredInstances`, so the claims of instances scaled away
+after that are deleted, and a scale to zero deletes every claim.
+
 ### The default server image is the operator's
 
 A `Redis` that leaves `spec.image` empty runs the image in the

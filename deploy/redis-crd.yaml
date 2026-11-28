@@ -62,6 +62,8 @@ spec:
                   message: a recovery from a key needs spec.backup to name the store
                 - rule: "!has(self.minReplicasToWrite) || self.minReplicasToWrite < (has(self.instances) ? self.instances : 1)"
                   message: minReplicasToWrite must be less than instances, or the primary could never accept a write
+                - rule: has(self.storage) == has(oldSelf.storage)
+                  message: storage cannot be added or removed; a StatefulSet's volume claims are fixed when it is made
               properties:
                 engine:
                   type: string
@@ -91,14 +93,25 @@ spec:
                   type: object
                   required: [size]
                   x-kubernetes-validations:
-                    - rule: self == oldSelf
+                    - rule: has(self.storageClassName) == has(oldSelf.storageClassName)
                       message: storage cannot change; a StatefulSet's volume claims are fixed when it is made
                   properties:
                     size:
                       type: string
                       pattern: '^[1-9][0-9]*(Ki|Mi|Gi|Ti|k|M|G|T)?$'
+                      x-kubernetes-validations:
+                        - rule: self == oldSelf
+                          message: storage cannot change; a StatefulSet's volume claims are fixed when it is made
                     storageClassName:
                       type: string
+                      x-kubernetes-validations:
+                        - rule: self == oldSelf
+                          message: storage cannot change; a StatefulSet's volume claims are fixed when it is made
+                    whenScaled:
+                      type: string
+                      enum: [Retain, Delete]
+                      default: Retain
+                      description: What happens to the volume claim of an instance that a scale-down removes. Retain keeps it, so no scale to zero deletes data; Delete removes it, to reclaim the storage after a permanent scale-down. It may change at any time.
                 minReplicasToWrite:
                   type: integer
                   minimum: 0
@@ -317,6 +330,14 @@ spec:
                       minReplicasToWrite:
                         type: integer
                         description: The min-replicas-to-write the primary's server runs with, on the primary's entry only.
+                retiredInstances:
+                  type: array
+                  description: The instances a scale-down removes or removed while their volume claims stay. Retiring while the StatefulSet still holds the ordinal; Gone once it no longer does. A failover neither counts nor promotes a Gone instance that came back until it has followed a primary again.
+                  items:
+                    type: object
+                    properties:
+                      name: {type: string}
+                      state: {type: string, enum: [Retiring, Gone]}
                 image:
                   type: string
                 rollout:

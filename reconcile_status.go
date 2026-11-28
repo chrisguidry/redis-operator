@@ -89,7 +89,7 @@ func (c *controller) writeStatus(ctx context.Context, r *Redis, status RedisStat
 	// A merge patch keeps a field it does not state, so a field that is
 	// no longer set, such as the end of a switchover or the current
 	// primary of a dataset that starts again empty, is a null.
-	for _, optional := range []string{"switchover", "replica", "rollout", "currentPrimary"} {
+	for _, optional := range []string{"switchover", "replica", "rollout", "currentPrimary", "retiredInstances"} {
 		if _, set := fields[optional]; !set {
 			fields[optional] = nil
 		}

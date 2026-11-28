@@ -41,8 +41,12 @@ func replicasFor(r *Redis, holder string, current int, settled, shrinkSafe bool)
 // them answered the poll at polled detached, so its offset is final,
 // and each replica that stays answered linked to the holder at an
 // offset at or past theirs. Every write a removed instance acknowledged
-// is then on an instance that stays.
+// is then on an instance that stays. Each of them whose claim stays must
+// also be in status.retiredInstances already (reconcile_retired.go).
 func shrinkSafe(r *Redis, holder string, pods map[string]Pod, st *redisState, polled time.Time) bool {
+	if !recordedBeforeShrinking(r, pods, holder) {
+		return false
+	}
 	instances := r.Spec.instances()
 	var removed int64 = -1
 	for name := range pods {

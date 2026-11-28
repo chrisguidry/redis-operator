@@ -225,6 +225,42 @@ old primary.
 The old primary counts like any other instance once it reports
 `detached`.
 
+With storage and `whenScaled: Retain`, a scale-up brings an ordinal
+that a scale-down removed back on the volume it left, at the offset it
+had then. That offset says nothing of the writes the primary took
+since, so a failover that counted such instances could reach its quorum
+on them alone and promote one, and the old primary would discard its
+newer writes in its full sync when it returns. The operator therefore
+writes each pod beyond `instances` to `status.retiredInstances`, as
+`Retiring`, and the StatefulSet shrinks only once the record has
+landed, so a crash between the two loses no name. The holder and the
+target are never recorded, since the StatefulSet keeps their pods until
+the `ScaleDown` switchover moves the role off them. A `Retiring` pod
+still runs on current data, so a failover counts and may name it as any
+other, and a scale-down raised back before the StatefulSet shrank
+drops its `Retiring` entries. An entry turns `Gone` once the
+StatefulSet's scale, as the pass read it or as it applies it, is at or
+below the entry's ordinal, so a shrink whose status write failed still
+turns its entries `Gone` on the next pass, after a restart too, before
+a raised `instances` could pass them off as never having left. A failover neither counts
+a `Gone` instance that a scale-up brought back toward the `N - n` nor
+names it, and the operator drops the entry once the instance's report
+shows its link to a primary up, or shows it holding the Lease as
+primary, and does not show it stopping. The status write states the list even when it is empty, since
+a merge patch keeps a field it leaves out. The check reads only the role,
+link, and Lease that every instance manager reports, so it does not
+depend on the manager's version. An instance that restarts on its
+volume for any other reason, after a crash, a node reboot, an image
+roll, or a power loss, is not recorded and counts as before: a write
+it acknowledged is still on it. A scale to zero that the operator did
+not make, such as by a script that stops it first, records nothing, so
+the cold start that follows takes the Lease on `targetPrimary`'s data
+as any other does. A failover that finds too few instances other than
+`Gone` ones waits with `QuorumNotReached`, and its message counts the
+`Gone` ones. Forcing it prefers an instance that is not `Gone`, and
+names a `Gone` one only when no other answers with data, with a
+`FailoverForced` Event that says so.
+
 The guarantee covers a write confirmed with `WAIT n` for an `n` of at
 least `minReplicasToWrite`, and at least 1. A write confirmed with a
 smaller `n`, or never confirmed, has no such guarantee.
@@ -262,8 +298,9 @@ kubectl annotate redis cache redis.guid.foo/failover-without-quorum=true
 ```
 
 The failover then names the reachable instance with data and the
-highest offset, posts the Warning Event `FailoverForced` with how many
-instances it reached, and removes the annotation once its decision
+highest offset, preferring one not listed as `Gone` in
+`status.retiredInstances`, posts
+the Warning Event `FailoverForced` with how many instances it reached, and removes the annotation once its decision
 lands. A write that only the missing instances held is lost. Only the
 value `true` forces a failover.
 
@@ -434,11 +471,23 @@ The two budgets count the StatefulSet's replicas, not `instances`:
 during a held scale-down still evicts one replica at a time.
 
 The StatefulSet's `persistentVolumeClaimRetentionPolicy` is
-`whenScaled: Delete` and `whenDeleted: Retain`. A removed instance
-takes its volume with it, as CloudNativePG does. A later scale-up
-starts that instance empty, and it copies the primary's data in a full
-sync, which it would do from stale data anyway. Deleting the `Redis`
-leaves every volume.
+`whenScaled: Retain` and `whenDeleted: Retain`, unless
+`spec.storage.whenScaled` is `Delete`. A removed instance keeps its
+volume. A later scale-up brings that instance back on its old volume,
+at the offset it had when it was removed, and while it is in
+`status.retiredInstances` as `Gone` it counts toward no failover ("The failover
+quorum"), so its stale data risks no write a client confirmed. With
+`Delete` or without storage, the operator records nothing, since a
+returning instance starts empty and counts toward nothing anyway. `Delete` would make anything that
+scales the StatefulSet to zero, such as a maintenance script that stops
+the operator first, delete every volume and, with a `Delete` reclaim
+policy, the data, so `Delete` is only for reclaiming the volumes after
+a scale-down that is meant to last. The policy may
+change on a StatefulSet that exists, and it is not part of the pod
+template, so changing it rolls no pod. The operator reads no
+PersistentVolumeClaim, so it does not report the claims a scale-down
+leaves; `skills/declare-a-redis` says how to find and delete them.
+Deleting the `Redis` leaves every volume.
 
 The default `minReplicasToWrite` is 0 for one instance and 1 for more,
 so scaling a single instance up would make its primary refuse every

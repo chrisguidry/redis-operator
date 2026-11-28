@@ -167,6 +167,16 @@ The design instead:
   replicates asynchronously, and no design changes that.
 - Two instances never accept writes at once for longer than about the
   lease duration.
+- An instance that a scale-down removed and a scale-up brought back on
+  its retained volume does not count toward the quorum, and is not
+  promoted, until it has followed a primary again, so a quorum of such
+  instances cannot promote stale data over the primary's writes. The
+  operator records those instances in `status.retiredInstances`
+  before the StatefulSet shrinks, and excludes one only once the
+  StatefulSet no longer holds its ordinal; an
+  instance that restarts on its volume for any other reason counts as
+  before ([01-high-availability.md](completed/01-high-availability.md),
+  "The failover quorum").
 - If the primary's instance manager and a replica's instance manager
   stall at the same time, the stalled replica does not count toward the
   quorum. When the instances that answer might lack a confirmed write

@@ -35,6 +35,7 @@ spec:
 | `memory` | `256Mi` | The container's memory request and limit. A whole number with an optional suffix `Ki`, `Mi`, `Gi`, `Ti`, `k`, `M`, `G`, or `T`. |
 | `maxmemoryPolicy` | `noeviction` | The server's `maxmemory-policy`: `noeviction`, `allkeys-lru`, `allkeys-lfu`, `allkeys-random`, `volatile-lru`, `volatile-lfu`, `volatile-random`, or `volatile-ttl`. |
 | `storage.size`, `storage.storageClassName` | none | A volume claim per instance. Cannot change after creation, so it cannot be added or removed later. |
+| `storage.whenScaled` | `Retain` | What happens to the volume claim of an instance that a scale-down removes: `Retain` keeps it, `Delete` deletes it. May change at any time; see "Storage". |
 | `minReplicasToWrite` | `1` when `instances` is more than 1, else `0` | The server's `min-replicas-to-write`: the primary refuses writes with `NOREPLICAS` while fewer replicas have acknowledged it within 10 seconds. Must be less than `instances`. The value the primary runs with is in `status.minReplicasToWrite`; see "Scale". It also sets what a failover keeps: every write a client confirmed with `WAIT n`, for `n` at least this value and at least 1. Raising it lets a failover go ahead with fewer instances answering. |
 | `cpu` | none | The container's CPU request. There is no CPU limit. |
 | `nodeSelector`, `tolerations`, `priorityClassName` | none | Copied into the pod spec. |
@@ -62,6 +63,30 @@ the other policies evict keys.
 With `storage`, each instance has a volume claim from the
 StatefulSet's claim template `data`, the append-only file is on with
 `appendfsync everysec`, and a restarted pod comes back with its data.
+
+`storage.whenScaled` sets the StatefulSet's
+`persistentVolumeClaimRetentionPolicy.whenScaled`. With `Retain`, the
+default, an instance that a scale-down removes leaves its claim, and
+anything that scales the StatefulSet to zero, such as a maintenance
+script that stops the operator first, leaves every claim and its data.
+A scale-up brings the instance back on its old claim, with the data it
+had when it was removed. The operator lists each instance it scales
+away in `status.retiredInstances` before the StatefulSet shrinks, as
+`Retiring` while its pod still runs, and as `Gone` once the StatefulSet
+no longer holds its ordinal. A `Retiring` instance counts toward a
+failover as any other. Until a `Gone` instance that a scale-up brought
+back has followed the primary again, a failover neither counts it
+toward its quorum nor promotes it, since its data may lack every write
+since the scale-down. Once it follows the primary, the operator drops
+it from the list, and a scale-down raised back before the StatefulSet
+shrank drops its `Retiring` entries. A scale to zero that the operator did
+not make, such as by a script that stops it first, lists nothing, so
+every instance comes back as from an ordinary restart. `Delete` deletes the
+claim of each removed instance, to reclaim the storage after a
+scale-down that is meant to last; then anything that scales the
+StatefulSet to zero deletes every claim, and with a `Delete` reclaim
+policy on the storage class, the data. Deleting the `Redis` leaves
+every claim under either value.
 
 Without `storage`, the data lives in an `emptyDir` and in the
 replicas, and snapshots and the append-only file are off. A restarted
@@ -424,10 +449,25 @@ primary never refuses writes for want of a replica that left. The
 StatefulSet shrinks once every
 replica that stays has reached the removed ones' offsets: a write a
 client confirmed with `WAIT` on a removed replica is then on one that
-stays. The volume claims of removed instances are deleted with
-them, so a later scale-up starts those instances empty, and each copies
-the data from the primary. Scaling to one instance removes the
+stays. The volume claims of removed instances stay, unless
+`storage.whenScaled` is `Delete`; either way a later scale-up brings
+those instances back as replicas that copy the data from the primary.
+Scaling to one instance removes the
 `cache-primary` PodDisruptionBudget, so a drain can evict the only pod.
+
+The operator does not report claims left by a scale-down. Each claim
+is named `data-<redis>-<ordinal>`, so the claims at or above
+`instances` belong to no pod. After scaling `cache` to one instance:
+
+```sh
+kubectl -n example get pvc -l redis.guid.foo/cluster=cache
+kubectl -n example delete pvc data-cache-1 data-cache-2
+```
+
+Delete them only once the scale-down is meant to last. To have the
+StatefulSet delete them, set `storage.whenScaled: Delete` before the
+scale-down; the StatefulSet deletes a claim only when it removes the
+pod, so setting it afterwards deletes no claim that is already left.
 
 The StatefulSet does not shrink while a failover is pending, while no
 instance holds the Lease, while the holder's pod is not ready or its

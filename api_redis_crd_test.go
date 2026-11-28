@@ -179,6 +179,7 @@ func TestTheCRDRefuses(t *testing.T) {
 		{"tls with an issuer and a secret", map[string]any{"tls": map[string]any{"issuerRef": map[string]any{"name": "ca"}, "secret": "cache-tls"}}, "either a cert-manager issuerRef or a secret"},
 		{"tls with neither", map[string]any{"tls": map[string]any{"plaintext": true}}, "either a cert-manager issuerRef or a secret"},
 		{"an issuer of an unknown kind", map[string]any{"tls": map[string]any{"issuerRef": map[string]any{"name": "ca", "kind": "Vault"}}}, "spec.tls.issuerRef.kind"},
+		{"an unknown retention of scaled-away volumes", map[string]any{"storage": map[string]any{"size": "1Gi", "whenScaled": "Archive"}}, "spec.storage.whenScaled"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -218,6 +219,18 @@ func TestTheCRDAccepts(t *testing.T) {
 	}
 }
 
+// The retention policy is the one part of storage that the StatefulSet
+// may change after it is made.
+func TestTheRetentionOfScaledAwayVolumesCanChange(t *testing.T) {
+	t.Parallel()
+	old := redisObject(map[string]any{"storage": map[string]any{"size": "1Gi", "storageClassName": "fast"}})
+	changed := redisObject(map[string]any{"storage": map[string]any{"size": "1Gi", "storageClassName": "fast", "whenScaled": "Delete"}})
+
+	errs := validate(t, changed, old)
+
+	mustMatch(t, errs.ToAggregate(), nil)
+}
+
 func TestTheEngineAndStorageCannotChange(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -227,6 +240,11 @@ func TestTheEngineAndStorageCannotChange(t *testing.T) {
 	}{
 		{"engine", map[string]any{"engine": "redis"}, map[string]any{"engine": "valkey"}, "engine cannot change"},
 		{"storage", map[string]any{"storage": map[string]any{"size": "1Gi"}}, map[string]any{"storage": map[string]any{"size": "2Gi"}}, "storage cannot change"},
+		{"a storage class added", map[string]any{"storage": map[string]any{"size": "1Gi"}}, map[string]any{"storage": map[string]any{"size": "1Gi", "storageClassName": "fast"}}, "storage cannot change"},
+		{"storage added", map[string]any{"instances": 1}, map[string]any{"instances": 1, "storage": map[string]any{"size": "1Gi"}}, "storage cannot be added or removed"},
+		{"storage removed", map[string]any{"storage": map[string]any{"size": "1Gi"}}, map[string]any{}, "storage cannot be added or removed"},
+		{"a storage class removed", map[string]any{"storage": map[string]any{"size": "1Gi", "storageClassName": "fast"}}, map[string]any{"storage": map[string]any{"size": "1Gi"}}, "storage cannot change"},
+		{"a storage class changed", map[string]any{"storage": map[string]any{"size": "1Gi", "storageClassName": "fast"}}, map[string]any{"storage": map[string]any{"size": "1Gi", "storageClassName": "slow"}}, "storage cannot change"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
