@@ -153,6 +153,11 @@ cache   valkey   3           3       cache-0   True     1m
 Each instance runs on a different node, so a `Redis` of three
 instances needs three schedulable nodes.
 
+With `storage`, a scale-down keeps the volume claim of each instance it
+removes, so nothing that scales the StatefulSet to zero deletes data.
+`storage.whenScaled: Delete` deletes those claims instead, for a
+scale-down that is meant to last.
+
 `kubectl describe redis cache -n example` lists the operator's Events
 for the last hour: each condition that changed, each failover and
 switchover with its cause, and each step of an image rollout. A

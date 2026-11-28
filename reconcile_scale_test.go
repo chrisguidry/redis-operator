@@ -163,18 +163,64 @@ func TestTheBudgetOnThePrimaryExistsOnlyWithMoreThanOneInstance(t *testing.T) {
 	mustMatch(t, h.api.read(budgetsResource, testNamespace, "cache-primary", &budget), true)
 }
 
-func TestTheStatefulSetDeletesTheVolumeOfAnInstanceItScalesAway(t *testing.T) {
+// setStorage writes spec.storage, as a person's edit does.
+func (h *harness) setStorage(storage map[string]any) {
+	h.api.update(redisResource, testNamespace, h.name, func(object map[string]any) {
+		object["spec"].(map[string]any)["storage"] = storage
+	})
+}
+
+func (h *harness) claimRetention() map[string]any {
+	h.t.Helper()
+	policy, _ := h.statefulSetSpec()["persistentVolumeClaimRetentionPolicy"].(map[string]any)
+	return policy
+}
+
+func TestTheStatefulSetKeepsTheVolumesOfTheInstancesItScalesAwayUnlessToldToDelete(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		storage map[string]any
+		want    string
+	}{
+		{"by default", map[string]any{"size": "1Gi"}, "Retain"},
+		{"when told to retain", map[string]any{"size": "1Gi", "whenScaled": "Retain"}, "Retain"},
+		{"when told to delete", map[string]any{"size": "1Gi", "whenScaled": claimsDelete}, claimsDelete},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			h := startHarness(t, 3)
+			h.setStorage(c.storage)
+
+			h.pass()
+
+			mustMatchMap(t, h.claimRetention(), map[string]any{"whenScaled": c.want, "whenDeleted": "Retain"})
+		})
+	}
+}
+
+// An operator from before spec.storage.whenScaled applied whenScaled:
+// Delete, and the API server allows the retention policy to change on a
+// StatefulSet that exists. The fake's UpdateRevision stays fixed, so
+// this proves only that the operator starts no rollout and deletes no
+// pod for the change; that the StatefulSet makes no new revision rests
+// on Kubernetes' getPatch, which hashes the pod template alone.
+func TestAnExistingStatefulSetSwitchesToRetainWithoutRollingItsPods(t *testing.T) {
 	t.Parallel()
 	h := startHarness(t, 3)
-	h.api.update(redisResource, testNamespace, h.name, func(object map[string]any) {
-		object["spec"].(map[string]any)["storage"] = map[string]any{"size": "1Gi"}
-	})
+	h.steady("cache-0", 3)
+	h.setStorage(map[string]any{"size": "1Gi", "whenScaled": "Delete"})
+	h.pass()
+	mustMatch(t, h.claimRetention()["whenScaled"], any("Delete"))
+	pods := h.api.versions(podsResource, "")
 
+	h.setStorage(map[string]any{"size": "1Gi"})
 	h.pass()
 
-	policy, _ := h.statefulSetSpec()["persistentVolumeClaimRetentionPolicy"].(map[string]any)
-	mustMatch(t, policy["whenScaled"], any("Delete"))
-	mustMatch(t, policy["whenDeleted"], any("Retain"))
+	mustMatchMap(t, h.claimRetention(), map[string]any{"whenScaled": "Retain", "whenDeleted": "Retain"})
+	mustMatchMap(t, h.api.versions(podsResource, ""), pods)
+	mustMatch(t, h.redis().Status.Rollout == nil, true)
 }
 
 // The StatefulSet removes its highest ordinals first, and while no

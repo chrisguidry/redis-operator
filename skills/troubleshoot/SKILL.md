@@ -80,7 +80,7 @@ kubectl -n example get events --field-selector involvedObject.kind=Backup,involv
 |---|---|---|
 | `FailoverStarted` | Warning | the primary failed; the message names it and says why |
 | `PrimaryChosen` | Normal | a failover named the next primary, at the offset given |
-| `FailoverForced` | Warning | a failover named the next primary without its quorum, because of the `redis.guid.foo/failover-without-quorum` annotation |
+| `FailoverForced` | Warning | a failover named the next primary without its quorum, or named an instance listed as `Gone` in `status.retiredInstances`, because of the `redis.guid.foo/failover-without-quorum` annotation |
 | `AllInstancesEmpty` | Warning | every instance restarted with no data |
 | `SwitchoverStarted` | Normal | a planned switchover, with its cause: `PodDeleted`, `NodeCordoned`, `ScaleDown`, or `Rollout` |
 | `SwitchoverDone` | Normal | the new primary holds the Lease |
@@ -375,7 +375,13 @@ counts too once the operator reaches it again. In a `Redis` without
 storage, an instance whose container restarted holds no data until it
 syncs with a primary, so it shows `detached` and does not count: if
 it restarted just before the primary failed, the failover waits for
-the old primary. If they will not come back with
+the old primary. With storage, an instance restarted on its volume
+counts as soon as it reports `detached` with its data, the old primary
+included. An instance listed as `Gone` in `status.retiredInstances`,
+which a scale-up brought back on the claim a scale-down left, does not
+count until it has followed a primary again, because its data may lack writes the
+primary took while it was gone; the message says how many such
+instances there are. If they will not come back with
 their data, such as a node lost with its volume, force the failover,
 which loses any write that only they held:
 
@@ -384,8 +390,11 @@ kubectl -n example annotate redis cache redis.guid.foo/failover-without-quorum=t
 ```
 
 The operator names the reachable instance with the highest offset,
-posts `FailoverForced`, and removes the annotation, so it covers one
-failover.
+preferring one that is not listed as `Gone` in
+`status.retiredInstances`: it names such an instance only when no other
+answers with data. It posts
+`FailoverForced`, which says so when it named a retired one, and
+removes the annotation, so it covers one failover.
 
 A primary that a partition cuts off from its replicas but not from its
 clients takes writes for about 12 seconds at most: then

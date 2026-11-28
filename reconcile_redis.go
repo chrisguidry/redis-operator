@@ -51,7 +51,8 @@ func (c *controller) reconcile(ctx context.Context, r *Redis, w *world) error {
 	}
 	settled := primarySettled(r.Status.TargetPrimary, holder, byName, st, polled)
 	safe := shrinkSafe(r, holder, byName, st, polled)
-	scale := replicasFor(r, holder, scaleAsRead(w.statefulSets[key].Spec.Replicas, st.appliedScale), settled, safe)
+	current := scaleAsRead(w.statefulSets[key].Spec.Replicas, st.appliedScale)
+	scale := replicasFor(r, holder, current, settled, safe)
 	if err := c.ensureChildren(ctx, r, st, w, scale, primaryLabeled(pods)); err != nil {
 		return err
 	}
@@ -79,8 +80,9 @@ func (c *controller) reconcile(ctx context.Context, r *Redis, w *world) error {
 		st.leaderlessSince = now
 	}
 
-	d := decision{c: c, r: r, st: st, status: &status, pods: byName, holder: holder, now: now, polled: polled, nodes: w.nodes, scale: scale, settled: settled}
+	d := decision{c: c, r: r, st: st, status: &status, pods: byName, holder: holder, now: now, polled: polled, nodes: w.nodes, current: current, scale: scale, settled: settled}
 	d.replica(ctx)
+	d.keepRetired()
 	// A single instance fails over too, to itself: when it restarts with
 	// no data, only a failover starts the empty dataset it must serve.
 	d.failover()
@@ -126,8 +128,10 @@ type decision struct {
 	// one answered recently.
 	now    time.Time
 	polled time.Time
-	// scale is the StatefulSet's scale this pass applied.
-	scale int
+	// current is the StatefulSet's scale as read before this pass, and
+	// scale the scale this pass applied.
+	current int
+	scale   int
 	// settled is primarySettled for this pass.
 	settled bool
 	// notes, lines, and counts are the Events, log lines, and counters
@@ -192,8 +196,11 @@ func (d *decision) choosePrimary() {
 	}
 	within := 2 * d.c.timings.backstop
 	allDetached, allAnswered, anyData := true, true, false
-	counted := 0
+	counted, retired := 0, 0
+	// best is the candidate that is not retired, and spare the retired
+	// one, which only a forced failover names, and only without a best.
 	best, bestOffset := "", int64(-1)
+	spare, spareOffset := "", int64(-1)
 	// The StatefulSet keeps its pods while a failover is pending, so a
 	// scale-down started during it still lets the failover reach and
 	// name each of them.
@@ -208,10 +215,21 @@ func (d *decision) choosePrimary() {
 		if report.Role != reportDetached {
 			allDetached = false
 		}
+		isRetired := d.status.retiredAway(name)
 		if countsTowardQuorum(report) {
-			counted++
+			if isRetired {
+				retired++
+			} else {
+				counted++
+			}
 		}
 		if !report.HasData || report.Stopping {
+			continue
+		}
+		if isRetired {
+			if report.Offset > spareOffset {
+				spare, spareOffset = name, report.Offset
+			}
 			continue
 		}
 		if report.Offset > bestOffset {
@@ -240,10 +258,17 @@ func (d *decision) choosePrimary() {
 		d.setCondition("DataLost", ConditionTrue, "AllInstancesEmpty", "every instance restarted with no data, so the dataset started empty")
 		return
 	}
-	if d.lacksQuorum(counted) || best == "" {
+	if d.lacksQuorum(counted, retired) {
 		return
 	}
-	d.noteForced(best, counted)
+	fromRetired := best == "" && d.forced() && spare != ""
+	if fromRetired {
+		best, bestOffset = spare, spareOffset
+	}
+	if best == "" {
+		return
+	}
+	d.noteForced(best, counted, fromRetired)
 	d.line("%s is the next primary, at offset %d", best, bestOffset)
 	d.note(eventNormal, "PrimaryChosen", fmt.Sprintf("%s is the next primary, at offset %d", best, bestOffset))
 	d.status.TargetPrimary = best

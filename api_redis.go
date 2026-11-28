@@ -79,7 +79,17 @@ type RedisSpec struct {
 type StorageSpec struct {
 	Size             string `json:"size"`
 	StorageClassName string `json:"storageClassName,omitempty"`
+	// WhenScaled is what happens to the volume claim of an instance that
+	// a scale-down removes: claimsRetain or claimsDelete.
+	WhenScaled string `json:"whenScaled,omitempty"`
 }
+
+// The values of spec.storage.whenScaled, which are the StatefulSet's
+// persistentVolumeClaimRetentionPolicy values.
+const (
+	claimsRetain = "Retain"
+	claimsDelete = "Delete"
+)
 
 type RedisStatus struct {
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
@@ -94,10 +104,13 @@ type RedisStatus struct {
 	// MinReplicasToWrite is the min-replicas-to-write the primary runs
 	// with. The operator raises it toward the spec's only as far as
 	// replicas have synced (reconcile_writes.go).
-	MinReplicasToWrite *int              `json:"minReplicasToWrite,omitempty"`
-	Instances          []InstanceStatus  `json:"instances,omitempty"`
-	Switchover         *SwitchoverStatus `json:"switchover,omitempty"`
-	Replica            *ReplicaStatus    `json:"replica,omitempty"`
+	MinReplicasToWrite *int             `json:"minReplicasToWrite,omitempty"`
+	Instances          []InstanceStatus `json:"instances,omitempty"`
+	// RetiredInstances lists the instances a scale-down removes or
+	// removed while their volume claims stay (reconcile_retired.go).
+	RetiredInstances []RetiredInstance `json:"retiredInstances,omitempty"`
+	Switchover       *SwitchoverStatus `json:"switchover,omitempty"`
+	Replica          *ReplicaStatus    `json:"replica,omitempty"`
 	// Image is the image every instance runs, and Rollout a change to
 	// another that is under way or failed.
 	Image      string         `json:"image,omitempty"`
@@ -114,6 +127,21 @@ type InstanceStatus struct {
 	// status.minReplicasToWrite by a step of the primary's manager.
 	MinReplicasToWrite *int `json:"minReplicasToWrite,omitempty"`
 }
+
+// RetiredInstance is one instance that a scale-down removes while its
+// claim stays. Its state is retiring while the StatefulSet still holds
+// its ordinal, and gone once the operator has scaled the StatefulSet at
+// or below it.
+type RetiredInstance struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+}
+
+// The states of a RetiredInstance.
+const (
+	retiring = "Retiring"
+	gone     = "Gone"
+)
 
 // SwitchoverStatus records a planned switchover while it runs.
 type SwitchoverStatus struct {
@@ -184,6 +212,16 @@ func (r Redis) minReplicasToWrite() int {
 
 func (s RedisSpec) persistent() bool {
 	return s.Storage != nil && s.Storage.Size != ""
+}
+
+// whenScaled is the retention of the volume claim of an instance that a
+// scale-down removes; children.go says why it is claimsRetain unless the
+// spec says otherwise.
+func (s RedisSpec) whenScaled() string {
+	if s.Storage == nil || s.Storage.WhenScaled == "" {
+		return claimsRetain
+	}
+	return s.Storage.WhenScaled
 }
 
 // maxmemoryShare is the part of the container's memory that the server

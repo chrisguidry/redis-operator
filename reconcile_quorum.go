@@ -54,28 +54,40 @@ func (d *decision) forced() bool {
 // lacksQuorum reports whether a failover that reached counted
 // instances must wait for more, and records why for the Ready
 // condition.
-func (d *decision) lacksQuorum(counted int) bool {
+func (d *decision) lacksQuorum(counted, retired int) bool {
 	need := d.quorum()
 	if counted >= need || d.forced() {
 		d.c.log.clear(d.subject(), "quorum")
 		return false
 	}
-	d.quorumShort = fmt.Sprintf("%d of the %d instances a failover needs have detached with their data. "+
+	stale := ""
+	if retired > 0 {
+		stale = fmt.Sprintf("%d more came back on volumes a scale-down left and have not followed a primary since, "+
+			"so they could lack writes it took while they were gone. ", retired)
+	}
+	d.quorumShort = fmt.Sprintf("%d of the %d instances a failover needs have detached with their data. %s"+
 		"With fewer, the next primary could lack a write confirmed with WAIT %d. "+
 		"To promote the best of them anyway, annotate the Redis with %s=true",
-		counted, need, d.quorumAcks(), forceFailoverAnnotation)
+		counted, need, stale, d.quorumAcks(), forceFailoverAnnotation)
 	d.c.log.fault(d.subject(), "quorum", "waiting for the failover quorum: "+d.quorumShort)
 	return true
 }
 
 // noteForced records a failover that named a primary while the
 // annotation was set, so the pass removes the annotation once the
-// decision lands, and says so when the quorum was short.
-func (d *decision) noteForced(best string, counted int) {
+// decision lands, and says so when the quorum was short or the primary
+// it named is a retired instance (reconcile_retired.go).
+func (d *decision) noteForced(best string, counted int, fromRetired bool) {
 	if !d.forced() {
 		return
 	}
 	d.clearForce = true
+	if fromRetired {
+		text := fmt.Sprintf("%s is the next primary on a volume a scale-down left, which has not followed a primary since, so it may lack every write since the scale-down", best)
+		d.line("%s", text)
+		d.note(eventWarning, "FailoverForced", text)
+		return
+	}
 	if need := d.quorum(); counted < need {
 		d.line("%s is the next primary without the quorum: %d of %d instances detached with their data", best, counted, need)
 		d.note(eventWarning, "FailoverForced", fmt.Sprintf("%s is the next primary without the quorum: %d of the %d instances it needs had detached with their data, so a write only the others held is lost", best, counted, need))

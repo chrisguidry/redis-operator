@@ -248,11 +248,15 @@ func statefulSet(r *Redis, imgs images, restore *BackupVolume, replicas int) chi
 			claim["storageClassName"] = r.Spec.Storage.StorageClassName
 		}
 		spec["volumeClaimTemplates"] = []map[string]any{{"metadata": map[string]any{"name": "data"}, "spec": claim}}
-		// An instance that a scale-down removes takes its volume with it.
-		// A later scale-up starts that instance empty, and it copies the
-		// primary's data in a full sync, as it would from stale data.
-		// Deleting the Redis leaves every volume.
-		spec["persistentVolumeClaimRetentionPolicy"] = map[string]any{"whenScaled": "Delete", "whenDeleted": "Retain"}
+		// A scaled-away instance keeps its volume unless the spec says
+		// Delete, so no scale to zero, such as by a script that stops the
+		// operator first, deletes data. The operator records each
+		// instance it scales away, and a failover neither counts nor
+		// names one that a scale-up brings back on its old volume until
+		// it has followed a primary again (reconcile_retired.go). Delete
+		// is for reclaiming the volumes after a deliberate, permanent
+		// scale-down. Deleting the Redis leaves every volume.
+		spec["persistentVolumeClaimRetentionPolicy"] = map[string]any{"whenScaled": r.Spec.whenScaled(), "whenDeleted": claimsRetain}
 	}
 	return child{resource: statefulSetsResource, name: name, body: map[string]any{
 		"apiVersion": "apps/v1", "kind": "StatefulSet", "metadata": childMeta(r, name, nil), "spec": spec,
