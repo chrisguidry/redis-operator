@@ -127,6 +127,36 @@ func TestTheCertificateCoversTheServicesAndEveryPod(t *testing.T) {
 	mustMatch(t, slices.Equal(spec["ipAddresses"].([]string), []string{"127.0.0.1"}), true)
 }
 
+func TestTheCertificateAsksForAnECDSAP384KeyThatEveryRenewalReplaces(t *testing.T) {
+	t.Parallel()
+	r := &Redis{Metadata: ObjectMeta{Name: "cache", Namespace: "apps"}, Spec: RedisSpec{TLS: &TLSSpec{IssuerRef: &IssuerRef{Name: "ca"}}}}
+
+	key := certificate(r).body["spec"].(map[string]any)["privateKey"].(map[string]any)
+
+	mustMatch(t, key["algorithm"], any("ECDSA"))
+	mustMatch(t, key["size"], any(384))
+	mustMatch(t, key["rotationPolicy"], any("Always"))
+}
+
+func TestTLSProtocolsDefaultToVersion13(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		tls  *TLSSpec
+		want string
+	}{
+		{"without tls", nil, "TLSv1.3"},
+		{"by default", &TLSSpec{Secret: "s"}, "TLSv1.3"},
+		{"asking for 1.3", &TLSSpec{Secret: "s", MinVersion: "1.3"}, "TLSv1.3"},
+		{"asking for 1.2", &TLSSpec{Secret: "s", MinVersion: "1.2"}, "TLSv1.2 TLSv1.3"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			mustMatch(t, RedisSpec{TLS: c.tls}.tlsProtocols(), c.want)
+		})
+	}
+}
+
 func TestARedisWithoutAnIssuerHasNoCertificate(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

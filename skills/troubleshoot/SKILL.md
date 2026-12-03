@@ -231,6 +231,7 @@ only new connections need it. The default user's password in
 | `waiting for the TLS certificate: secret cache-tls has no ca.crt` | the Secret lacks `ca.crt`; an issuer that writes none, such as some ACME issuers, cannot serve a `Redis` |
 | `keeping the loaded TLS certificate: ...` | the Secret changed to something the manager cannot load; the server keeps serving the last good certificate |
 | the operator logs `...; is cert-manager installed?` | the API server has no Certificates; install cert-manager, or use `spec.tls.secret` |
+| a client's handshake fails with `protocol version`, `no protocols available`, or `wrong version number` | the client has no TLS 1.3 and the servers accept only 1.3; update the client, or set `spec.tls.minVersion: "1.2"` |
 | a client gets `Connection refused` on 6379 | `plaintext` is `false` and every pod serves TLS, so 6379 is closed; use `tls-uri` from `cache-app` |
 | a client reports a certificate it cannot verify | the client does not trust the issuer's CA, or dials a name the certificate does not cover; read the names with `openssl x509 -noout -text` on `tls.crt` |
 | a replica's `master_link_status` stays `down` on port 6380 | the replica cannot verify the primary's certificate against its `ca.crt`; both must come from one CA |

@@ -823,6 +823,19 @@ connection never leaves the pod's network namespace, and verifying it
 would only add a way for the exporter to fail. The operator connects
 to no instance's server.
 
+### Certificate key and protocol versions
+
+The Certificate asks for an ECDSA P-384 key with `rotationPolicy:
+Always`, so each renewal makes a new key. The servers' `tls-protocols`
+is `TLSv1.3` by default, and `TLSv1.2 TLSv1.3` with `spec.tls.minVersion:
+"1.2"`. A server that starts writes the value into its configuration
+file, so a pod that restarts, as every pod does when the operator
+upgrades, serves it from the start. The manager also reads `minVersion`
+from the spec at run time and applies a change to a running server with
+`CONFIG SET tls-protocols`, so changing it restarts nothing. The manager's own client dials only its own pod's
+server and requires TLS 1.3. The exporter on loopback is a Go program
+and negotiates 1.3.
+
 ### Certificate rotation
 
 The instance manager reads the Secret through the API server, writes

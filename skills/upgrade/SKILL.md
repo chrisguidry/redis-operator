@@ -148,6 +148,35 @@ kubectl -n example get statefulset cache -o jsonpath='{.spec.template.spec.initC
 kubectl -n example get pods -l redis.guid.foo/cluster=cache -o custom-columns=NAME:.metadata.name,MANAGER:.spec.initContainers[0].image
 ```
 
+### The release that makes TLS certificates P-384 and TLS 1.3 only
+
+This release changes what a `Redis` with `spec.tls` serves. The new
+instance managers start each server with `tls-protocols TLSv1.3`, and
+the operator applies a Certificate with an ECDSA P-384 key and
+`rotationPolicy: Always`. A `Redis` without `spec.tls` is not affected.
+
+For each `Redis` with `spec.tls`, in this order:
+
+1. Apply the new CRD first. `spec.tls.minVersion` does not exist in the
+   old schema, and the API server prunes a field it does not know, so
+   setting it before the CRD has it does nothing.
+2. If any client lacks TLS 1.3 (Java 8 before 8u261, OpenSSL before
+   1.1.1, and Python linked to either), set `spec.tls.minVersion: "1.2"`
+   now. Otherwise that client fails its handshake as soon as a pod
+   restarts on the new release.
+3. Move the operator. Its roll restarts every pod, replicas first, so a
+   client with no TLS 1.3 fails on the read-only URI (`ro-uri`,
+   `tls-ro-uri`) before it fails on the primary.
+
+For a `Redis` with an issuer, the operator applies the changed
+Certificate spec, and cert-manager reissues the certificate with a new
+P-384 key within seconds. Pods that run the old manager load it within
+about 10 seconds with no restart, and open connections keep the old
+certificate. A client pinned to RSA cipher suites, or to the old leaf
+key or certificate, fails to connect with the new certificate. Move
+such a client to trust the CA and to a cipher suite that ECDSA
+supports before the upgrade.
+
 ### Volume claims of scaled-away instances
 
 Releases before `spec.storage.whenScaled` set every StatefulSet's

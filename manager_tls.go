@@ -45,6 +45,10 @@ type tlsState struct {
 	// podTLS which pods of the Redis serve TLS, by name.
 	tlsOnly bool
 	podTLS  map[string]bool
+	// protocols is the spec's tls-protocols, and protocolsSet the one
+	// the server runs with now.
+	protocols    string
+	protocolsSet string
 	// plaintextOpen and tlsReplication are what the server runs with now.
 	plaintextOpen  bool
 	tlsReplication bool
@@ -67,12 +71,14 @@ func (c *trustedCA) set(pemBytes []byte) error {
 	return nil
 }
 
-// clientConfig checks the server's chain and not its name. The manager
-// dials its own pod's IP, which no certificate from an issuer names,
-// and the servers check their peers the same way when they replicate.
+// clientConfig checks the server's chain and not its name, and speaks
+// TLS 1.3 only: the manager's server is the operator's own, and its
+// tls-protocols always includes 1.3. The manager dials its own pod's
+// IP, which no certificate from an issuer names, and the servers check
+// their peers the same way when they replicate.
 func (c *trustedCA) clientConfig() *tls.Config {
 	return &tls.Config{
-		MinVersion:         tls.VersionTLS12,
+		MinVersion:         tls.VersionTLS13,
 		InsecureSkipVerify: true,
 		VerifyConnection: func(state tls.ConnectionState) error {
 			if len(state.PeerCertificates) == 0 {
@@ -165,7 +171,9 @@ func (m *manager) startTLS(ctx context.Context, redis Redis) (*serverTLS, error)
 	// opens it on the first step that finds a pod without TLS.
 	m.tlsOnly = redis.Spec.tlsOnly()
 	m.plaintextOpen = !m.tlsOnly
-	return &serverTLS{port: m.config.tlsPort, dir: m.config.tlsDir, plaintextClosed: m.tlsOnly}, nil
+	m.protocols = redis.Spec.tlsProtocols()
+	m.protocolsSet = m.protocols
+	return &serverTLS{port: m.config.tlsPort, dir: m.config.tlsDir, plaintextClosed: m.tlsOnly, protocols: m.protocols}, nil
 }
 
 // load writes the files and trusts their CA.
@@ -185,6 +193,7 @@ func (m *manager) load(material tlsMaterial) error {
 func (m *manager) readAccessDecision(redis Redis, pods []Pod) {
 	m.users = redis.Spec.Users
 	m.tlsOnly = redis.Spec.tlsOnly()
+	m.protocols = redis.Spec.tlsProtocols()
 	m.podTLS = map[string]bool{}
 	for _, pod := range pods {
 		m.podTLS[pod.Metadata.Name] = pod.Metadata.Annotations[tlsAnnotation] == "true"
@@ -199,7 +208,23 @@ func (m *manager) keepAccess(ctx context.Context) {
 		return
 	}
 	m.reloadTLS(ctx)
+	m.applyProtocols(ctx)
 	m.applyPlaintext(ctx)
+}
+
+// applyProtocols changes the TLS versions the running server accepts
+// when the spec's minVersion changes, with no restart.
+func (m *manager) applyProtocols(ctx context.Context) {
+	if m.protocols == m.protocolsSet {
+		return
+	}
+	if _, err := m.server.do(ctx, "CONFIG", "SET", "tls-protocols", m.protocols); err != nil {
+		m.note("tls-protocols", fmt.Sprintf("%s: setting tls-protocols to %q: %s", m.config.podName, m.protocols, errorText(err)))
+		return
+	}
+	m.note("tls-protocols", "")
+	m.protocolsSet = m.protocols
+	m.say(fmt.Sprintf("%s: the server accepts %s", m.config.podName, m.protocols))
 }
 
 // reloadTLS loads a changed certificate into the running server. Both

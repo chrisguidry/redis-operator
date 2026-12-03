@@ -23,7 +23,9 @@ import (
 )
 
 // testCA signs certificates the way an issuer does, for servers that
-// tests start with TLS.
+// tests start with TLS. Its keys and the leaf keys are ECDSA P-384, as
+// the operator's Certificate asks for, so every TLS test loads one into
+// Redis and Valkey.
 type testCA struct {
 	cert *x509.Certificate
 	key  *ecdsa.PrivateKey
@@ -32,7 +34,7 @@ type testCA struct {
 
 func newTestCA(t *testing.T, name string) *testCA {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	mustSucceed(t, err)
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: name},
@@ -50,7 +52,7 @@ func newTestCA(t *testing.T, name string) *testCA {
 // the instances check the chain and not the name.
 func (ca *testCA) issue(t *testing.T, name string) tlsMaterial {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	mustSucceed(t, err)
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: name},
@@ -249,6 +251,39 @@ func TestARotatedCertificateIsServedWithoutARestart(t *testing.T) {
 			t.Cleanup(fresh.close)
 			_, err := fresh.do(context.Background(), "PING")
 			mustSucceed(t, err)
+		})
+	}
+}
+
+// acceptsVersion says whether the server of name completes a handshake
+// at exactly one TLS version.
+func (h *managerHarness) acceptsVersion(name string, version uint16) bool {
+	conn, err := tls.Dial("tcp", net.JoinHostPort(h.ip(name), strconv.Itoa(h.tlsPort)),
+		&tls.Config{InsecureSkipVerify: true, MinVersion: version, MaxVersion: version})
+	if err == nil {
+		_ = conn.Close()
+	}
+	return err == nil
+}
+
+func TestTheServerAcceptsOnlyTLS13UnlessTheSpecAllowsTLS12(t *testing.T) {
+	t.Parallel()
+	for _, engine := range engines {
+		t.Run(engine, func(t *testing.T) {
+			ca := newTestCA(t, "ca")
+			h := tlsHarness(t, engine, 1, ca, nil)
+			h.setTarget("cache-0")
+			h.start("cache-0", "")
+			h.waitFor("cache-0 is a ready primary", func() bool { return h.report("cache-0").Ready })
+			mustMatch(t, h.acceptsVersion("cache-0", tls.VersionTLS13), true)
+			mustMatch(t, h.acceptsVersion("cache-0", tls.VersionTLS12), false)
+
+			h.api.update(redisResource, testNamespace, "cache", func(object map[string]any) {
+				object["spec"].(map[string]any)["tls"].(map[string]any)["minVersion"] = "1.2"
+			})
+
+			h.waitFor("the server accepts TLS 1.2", func() bool { return h.acceptsVersion("cache-0", tls.VersionTLS12) })
+			mustMatch(t, h.acceptsVersion("cache-0", tls.VersionTLS13), true)
 		})
 	}
 }
