@@ -179,6 +179,7 @@ func TestTheCRDRefuses(t *testing.T) {
 		{"tls with an issuer and a secret", map[string]any{"tls": map[string]any{"issuerRef": map[string]any{"name": "ca"}, "secret": "cache-tls"}}, "either a cert-manager issuerRef or a secret"},
 		{"tls with neither", map[string]any{"tls": map[string]any{"plaintext": true}}, "either a cert-manager issuerRef or a secret"},
 		{"an issuer of an unknown kind", map[string]any{"tls": map[string]any{"issuerRef": map[string]any{"name": "ca", "kind": "Vault"}}}, "spec.tls.issuerRef.kind"},
+		{"a tls minVersion of 1.1", map[string]any{"tls": map[string]any{"secret": "cache-tls", "minVersion": "1.1"}}, "spec.tls.minVersion"},
 		{"an unknown retention of scaled-away volumes", map[string]any{"storage": map[string]any{"size": "1Gi", "whenScaled": "Archive"}}, "spec.storage.whenScaled"},
 	}
 	for _, c := range cases {
@@ -208,6 +209,7 @@ func TestTheCRDAccepts(t *testing.T) {
 			user("ON-call", "+info"),
 		}}},
 		{"tls from an issuer", map[string]any{"tls": map[string]any{"issuerRef": map[string]any{"name": "ca", "kind": "ClusterIssuer"}}}},
+		{"tls that allows 1.2", map[string]any{"tls": map[string]any{"secret": "cache-tls", "minVersion": "1.2"}}},
 		{"tls from a secret, with plaintext", map[string]any{"tls": map[string]any{"secret": "cache-tls", "plaintext": true}}},
 	}
 	for _, c := range cases {

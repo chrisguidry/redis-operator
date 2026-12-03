@@ -62,6 +62,8 @@ type serverTLS struct {
 	dir  string
 	// plaintextClosed starts the server with no plaintext port.
 	plaintextClosed bool
+	// protocols is the server's tls-protocols setting.
+	protocols string
 }
 
 // minReplicasMaxLag is how long a replica may go without acknowledging
@@ -103,6 +105,7 @@ func (s serverSettings) config() string {
 			"tls-cert-file "+quoteConfig(filepath.Join(s.tls.dir, tlsCertFile)),
 			"tls-key-file "+quoteConfig(filepath.Join(s.tls.dir, tlsKeyFile)),
 			"tls-ca-cert-file "+quoteConfig(filepath.Join(s.tls.dir, tlsCAFile)),
+			"tls-protocols "+quoteConfig(s.tls.protocols),
 			// Clients authenticate with a password, not a certificate.
 			"tls-auth-clients no",
 		)

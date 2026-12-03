@@ -28,6 +28,11 @@ func certificate(r *Redis) child {
 			"secretName": name,
 			"issuerRef":  map[string]string{"name": issuer.Name, "kind": issuer.Kind, "group": issuer.Group},
 			"dnsNames":   certificateNames(r),
+			// P-384 is the curve CNSA 1.0 names for classical keys. Always
+			// replaces the key on each renewal; cert-manager releases before
+			// 1.18 default to Never, which reuses the key forever, and 1.18
+			// and later already default to Always.
+			"privateKey": map[string]any{"algorithm": "ECDSA", "size": 384, "rotationPolicy": "Always"},
 			// redis-cli in the server's container reaches it on loopback.
 			"ipAddresses": []string{"127.0.0.1"},
 		},

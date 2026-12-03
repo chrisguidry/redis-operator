@@ -188,7 +188,9 @@ With `spec.tls`, the Services also serve TLS on port 6380, named
 `redis-tls`, and `cache-app` also holds `tls-port`, `tls-uri`, and
 `tls-ro-uri`, which start with `rediss://`. With `plaintext: false`,
 the default, port 6379 closes, and `port`, `uri`, and `ro-uri` name
-TLS too. A client trusts the CA that signed the certificate. The
+TLS too. The servers accept TLS 1.3 only, unless `spec.tls.minVersion`
+is `"1.2"`, and the Certificate made for `issuerRef` uses an ECDSA P-384 key. A
+client trusts the CA that signed the certificate. The
 `declare-a-redis` skill shows both ways to get one.
 
 A user declared in `spec.users` connects with its own name and the

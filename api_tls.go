@@ -20,6 +20,9 @@ type TLSSpec struct {
 	Secret string `json:"secret,omitempty"`
 	// Plaintext keeps the plaintext port open beside TLS.
 	Plaintext bool `json:"plaintext,omitempty"`
+	// MinVersion is the lowest TLS version the servers accept: "1.3",
+	// the default, or "1.2" for a client that has no TLS 1.3.
+	MinVersion string `json:"minVersion,omitempty"`
 }
 
 // IssuerRef names the cert-manager issuer of the Redis's Certificate.
@@ -33,6 +36,16 @@ func (s RedisSpec) tlsEnabled() bool { return s.TLS != nil }
 
 // tlsOnly is whether the spec asks for the plaintext port to close.
 func (s RedisSpec) tlsOnly() bool { return s.TLS != nil && !s.TLS.Plaintext }
+
+// tlsProtocols is the value of the server's tls-protocols setting. The
+// default is TLS 1.3 alone, so a client that cannot speak it needs the
+// spec to say "1.2".
+func (s RedisSpec) tlsProtocols() string {
+	if s.TLS != nil && s.TLS.MinVersion == "1.2" {
+		return "TLSv1.2 TLSv1.3"
+	}
+	return "TLSv1.3"
+}
 
 // tlsSecret is the Secret that holds the servers' certificate: the
 // user's own, or the one cert-manager writes for the Certificate the

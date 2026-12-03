@@ -44,6 +44,7 @@ spec:
 | `metrics.checkSingleKeys` | none | Keys whose value or length the exporter reports, such as `celery`. A key is in database 0; write `db1=jobs` for another database. No key may hold a comma. |
 | `users` | none | ACL users beside the default user; see "Users". |
 | `tls.issuerRef`, `tls.secret`, `tls.plaintext` | none | TLS on port 6380; see "TLS". |
+| `tls.minVersion` | `"1.3"` | The lowest TLS version the servers accept; `"1.2"` admits clients without TLS 1.3. |
 
 `spec.backup`, `spec.bootstrap`, and `spec.replica` are covered by the
 `backups` and `adopt-an-existing-redis` skills.
@@ -308,6 +309,10 @@ spec:
     issuerRef: {name: internal-ca, kind: ClusterIssuer}   # kind defaults to Issuer
 ```
 
+The Certificate's key is ECDSA P-384, and cert-manager makes a new key
+at each renewal (`rotationPolicy: Always`). The servers load each new
+certificate as the next paragraphs describe.
+
 The Certificate covers `cache-rw` and `cache-ro` as a short name, with
 the namespace, with `.svc`, and with `.svc.cluster.local`, every pod
 under `*.cache-nodes.example.svc`, and `127.0.0.1`.
@@ -325,6 +330,21 @@ spec:
 every instance of the `Redis` serves TLS. With `plaintext: true`, 6379
 stays open beside 6380. Clients authenticate with passwords; the
 servers ask for no client certificate.
+
+The servers accept TLS 1.3 only. A client with no TLS 1.3 (Java 8
+before 8u261, OpenSSL before 1.1.1, and Python linked to either) fails
+its handshake. Set `minVersion: "1.2"` to let such a client connect
+until you update it:
+
+```yaml
+spec:
+  tls:
+    issuerRef: {name: internal-ca, kind: ClusterIssuer}
+    minVersion: "1.2"
+```
+
+Changing `minVersion` restarts nothing: each server applies it within
+about 10 seconds, and open connections stay up.
 
 Replicas follow the primary over TLS, and verify its certificate
 against `ca.crt`. A new certificate in the Secret, such as
