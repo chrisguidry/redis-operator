@@ -67,6 +67,10 @@ jobs:
         env:
           ENGINE: ${{ matrix.engine }}
           SHARD: ${{ matrix.shard }}
+          # A shard takes about four minutes. This ends a hung shard
+          # inside the job's 30, so its diagnostics reach the log before
+          # GitHub cancels the job.
+          E2E_TIMEOUT: 25m
 
   # The one check that main requires. It fails unless every job it needs
   # succeeded, so a job added to or renamed in this workflow counts

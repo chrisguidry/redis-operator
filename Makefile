@@ -88,7 +88,10 @@ coverage.out:
 
 # e2e is not part of test: it needs Docker and kubectl, and it stands up
 # a four-node k3s cluster in containers. It runs as its own jobs in CI,
-# one per engine. See e2e/run.sh for what it proves.
+# one per engine. See e2e/run.sh for what it proves. E2E_TIMEOUT must
+# end the run before anything above it kills the run, so that the run's
+# exit trap prints the cluster's state and the logs of a run that hung.
+E2E_TIMEOUT ?= 60m
 .PHONY: e2e
 e2e:
-	timeout 60m bash e2e/run.sh
+	timeout $(E2E_TIMEOUT) bash e2e/run.sh
