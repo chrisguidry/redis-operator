@@ -1,12 +1,13 @@
 # Working on redis-operator
 
-This repository holds the `Redis`, `Backup`, and `ScheduledBackup`
-resources and the operator that runs Redis and Valkey from them.
-`plans/00-design.md` is the design and the source of each fact it
-depends on. Later plans are numbered after it, one for each milestone:
-high availability, backups, adoption, and staged upgrades. When a change
-alters what a plan says, fix the plan in the same commit. Move a plan to
-`plans/completed/` only when the maintainer says so.
+`README.md` says what the operator does and how to install it, and
+`skills/` says how to use it. This file is for changing it: the
+`Redis`, `Backup`, and `ScheduledBackup` resources and the operator
+that runs Redis and Valkey from them. `plans/00-design.md` is the
+design.
+
+Plans are in `plans/`. Read `plans/README.md` before you add, build, or
+close one.
 
 ## Layout
 
@@ -14,7 +15,10 @@ The operator is one flat `package main`, with files grouped by prefix.
 It talks to the Kubernetes API over HTTP with no client-go and no
 controller framework. The one binary is both the operator and the
 instance manager that runs in every Redis pod. Its commands are the
-operator (no argument), `manager`, `install DIR`, and `version`.
+operator (no argument), `manager`, `install DIR`, and `version`. The
+design's two running parts are the operator (`reconcile*.go`,
+`children.go`, `kube_*.go`, `leader.go`) and the instance manager
+(`manager*.go`, `redis_conn.go`).
 
 - `api_*.go`: the Go types of the resources it reads and writes, and
   the defaults of a spec (`api_redis.go`). `deploy/*-crd.yaml` are the
@@ -41,24 +45,25 @@ operator (no argument), `manager`, `install DIR`, and `version`.
   operator's RBAC, and its Deployment. `deploy/examples/` holds a
   sample `Redis`.
 - `e2e/`: the end-to-end scripts.
-- `plans/`: one document for each milestone.
+- `plans/`: the design and the plans, laid out as `plans/README.md`
+  says.
 - `skills/`: one guide for each task a user does with the operator, as
-  an Agent Skill (`skills/<name>/SKILL.md`). `.claude-plugin/` makes the
-  repository a plugin marketplace that installs them, for Claude Code
-  and for Codex.
+  an Agent Skill (`skills/<name>/SKILL.md`). `.claude-plugin/` and
+  `plugin.json` make the repository a plugin marketplace that installs
+  them, for Claude Code and for Codex. Run `claude plugin validate .`
+  after a change to a manifest.
 
 ## Conventions
 
 - A change to what the operator does, such as a field, a default, a
   port, a condition reason, or a command, changes the text in `skills/`
-  and `README.md` that describes it in the same commit, as it does the
-  plan.
+  and `README.md` that describes it in the same commit.
 - The operator is level-triggered. It keeps no state that the API
   server does not hold, except what time measures (`redisState` in
   `reconcile.go`, and each Redis's poller in `reconcile_poll.go`). The
   instance manager also keeps the UIDs of the Backups it uploaded and
-  the `min-replicas-to-write` its server runs; `plans/00-design.md`
-  says why. Each decision is a write to a status field, made with
+  the `min-replicas-to-write` its server runs;
+  `plans/completed/06-the-instance-manager.md` says why. Each decision is a write to a status field, made with
   the `resourceVersion` the pass read, so a stale pass fails.
 - The operator makes children with server-side apply, and skips a write
   when the body equals what it applied last.
@@ -105,6 +110,18 @@ its own cluster. CI runs one job for each shard and engine.
 
 This repository is public. Use example.com and example.net in examples
 and tests, and keep the names of real hosts and services out of it.
+
+## How work lands
+
+`main` keeps a linear history, and nobody force-pushes or deletes it.
+Its one required check is the `All checks passed` job of `ci.yaml`,
+which needs every other job of that workflow. The maintainer pushes to
+`main` directly or merges a pull request, squashed, with the number in
+the title. Any other pull request merges only once that job passes.
+`dependabot-auto-merge.yaml` turns on auto-merge for Dependabot's patch
+and minor updates. A major update waits for a person.
+`chrisguidry/.github` sets these rules and writes `dependabot.yml`; do
+not edit that file here.
 
 ## Releases
 

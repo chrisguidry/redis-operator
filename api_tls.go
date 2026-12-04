@@ -1,8 +1,8 @@
 package main
 
 // TLS for a Redis's servers, with a certificate that cert-manager issues
-// or that the user keeps in a Secret. plans/completed/01-high-availability.md
-// describes it.
+// or that the user keeps in a Secret. plans/completed/11-tls.md describes
+// it.
 
 const (
 	// tlsPort serves TLS beside the plaintext port, so a roll that turns

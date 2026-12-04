@@ -1,30 +1,26 @@
 # The plans
 
-This directory holds one document for each milestone. Each document
-gives the problem, the design, the reasons for each decision, and what
-the tests measured when the work ran. [00-design.md](00-design.md) is
-the design overview.
+[`00-design.md`](00-design.md) is the design: why this project exists,
+its principles, and its architecture.  It changes only when the
+project's purpose, its principles, or its division into parts changes.
+Each numbered plan covers one piece of work: the problem, the design,
+the reason for each decision, and what the tests showed when the work
+ran.  The directory that a plan is in shows its status:
 
-A document's directory states its status:
-
-- `completed/` holds the milestones that are built.
-- `rejected/` holds the milestones that were built and then removed. The
-  document stays as the record of what came out and why.
-- The markdown files in this directory are the milestones that are not
+* The Markdown files at the top of `plans/` are the plans that are not
   built yet.
+* `completed/` holds the plans that are built.
+* `rejected/` holds the plans that were built and then removed, and the
+  designs that were considered and not built.  The plan stays as the
+  record of what happened and why.
+* `open-problems/` holds unresolved bugs and design questions.  Each
+  gives the evidence, the possible remedies, and the decision that a
+  fix needs.
 
-A plan closes in the commit that builds it. That commit moves the
-document to `completed/` and states what the tests measured.
+A plan closes in the commit that builds it.  That commit moves the plan
+to `completed/`, dates its header, and states what the tests showed.
 
-## Milestones
-
-1. [High availability](completed/01-high-availability.md): one primary and its replicas, failover, and
-   switchover before a node drains.
-2. [Backups](completed/02-backups.md) to object storage or a volume, and restore
-   into a new deployment.
-3. [Adoption](completed/03-adoption.md): replicate from an existing Redis or
-   Valkey, then promote.
-4. [Upgrades and downgrades](completed/04-upgrades.md), staged so they lose no
-   data.
-5. [RedisCluster](05-redis-cluster.md): sharded Redis Cluster and
-   Valkey Cluster. Not designed yet.
+A new plan takes the next number after the highest one that this
+directory has ever held, which includes each plan that was deleted.
+A number never changes.  An open
+problem has no number, because its scope is not settled.

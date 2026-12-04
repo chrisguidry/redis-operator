@@ -3,13 +3,192 @@
 A `Redis` with three instances keeps one writable primary through a
 primary crash, an operator crash, a node drain, a frozen process, and a
 spec change, and loses no write that a client confirmed with `WAIT 1`.
-[00-design.md](../00-design.md) gives the failover design. This document
+"Who decides failover" gives the failover design. This document also
 gives the resource, the objects the operator makes, the timings, and the
 tests.
 
 The milestone ships in two releases. The second adds the failover
 quorum, the partition test in which the primary's clients still reach
 it, ACL users, and TLS.
+
+On 2026-12-04 the sections "Resources", "Who decides failover", and
+"Testing" moved here from `00-design.md`, and the sections on Events,
+metrics, users, and TLS moved to [08-events.md](08-events.md),
+[09-metrics.md](09-metrics.md), [10-users.md](10-users.md), and
+[11-tls.md](11-tls.md).
+
+## Resources (from `00-design.md`)
+
+The API group is `redis.guid.foo`, version `v1alpha1`.
+
+- `Redis` is one primary and zero or more replicas. `instances: 1` is a
+  single Redis, and `instances: 3` is a primary with two replicas.
+  Scaling from one to three is an edit, not a migration.
+- `RedisCluster` is sharded Redis Cluster. It is not built yet. It is a
+  kind of its own because sharding changes the client contract: a client
+  must follow `MOVED` and `ASK` redirects, and a command across slots
+  fails with `CROSSSLOT`. No router hides that from clients, so a
+  `Redis` cannot become a `RedisCluster` in place, and each topology
+  fails over through different code.
+- `Backup` is one snapshot of a `Redis`, and `ScheduledBackup` makes
+  `Backup`s on a cron schedule ([02-backups.md](02-backups.md)). Both
+  name their `Redis` in `spec.redis`.
+- Both data kinds take `engine: redis | valkey`. Redis 8 and Valkey
+  speak the same protocol, and the operator uses only commands that both
+  have.
+
+Two kinds risk the drift that the four kinds of
+[OT-CONTAINER-KIT/redis-operator](https://github.com/OT-CONTAINER-KIT/redis-operator)
+show, where a feature reaches one kind and not another (issues #1462,
+#1542). The defenses: both kinds embed the same Go structs for the
+engine, storage, auth, TLS, and memory; a test checks that both CRDs
+expose them; children of each kind get names that cannot collide, the
+problem valkey-operator met in issue #531; and a `Backup` will name its
+source as `{kind, name}` once a second kind exists. Today it names a
+`Redis` by `spec.redis`, because only one kind exists.
+
+The decision to revisit: if sharded mode also runs under the operator's
+authority (`cluster-replica-no-failover yes` plus
+`CLUSTER FAILOVER TAKEOVER`), both kinds share one failover engine, and
+one kind with an optional `cluster` block becomes the better shape.
+
+## Who decides failover (from `00-design.md`)
+
+The operator decides. Sentinel does not run.
+
+Five adversarial reviews argued the question, three on failover and two
+on the kinds. The reviews for operator-decided failover and for the
+best hybrid converged on CNPG's design. The review for Sentinel
+identified the two costs of that design, which this document accepts
+below.
+
+The case against Sentinel, from a production incident and from
+`src/sentinel.c`:
+
+- Sentinel resolves hostnames inside its single event loop
+  (`createSentinelAddr` calls `anetResolve`, a blocking `getaddrinfo`).
+  A stalled lookup delays the loop past the TILT trigger, and a
+  sentinel in TILT runs no part of a failover for 30 seconds
+  (`sentinelCheckTiltCondition`). In the incident, the sentinel that
+  led a failover promoted a replica, then entered TILT before it
+  published the new epoch.
+- Agreement is gossip plus epochs. A second sentinel that had not seen
+  the new epoch saw a replica claiming to be master while the old master
+  still looked sane, and it ran `+convert-to-slave` on the new master.
+  There was no master for about a minute.
+- Nothing fences an old master. Sentinel promotes with a bare
+  `REPLICAOF NO ONE` and never pauses the old one. Jepsen measured
+  Sentinel losing acknowledged writes under partition
+  ([Call me maybe: Redis](https://aphyr.com/posts/283-call-me-maybe-redis)).
+- Sentinel's coordinated failover, which closes the epoch gap for a
+  planned switchover, exists only in Valkey 9.0 and later. Redis 8 does
+  not have it.
+
+The design instead:
+
+1. **The decision is a record in the API.** `status.targetPrimary` on
+   the `Redis` names the instance that should be primary. The operator
+   changes it in two steps when the primary fails: first to `pending`,
+   so every instance stops following the old primary, then to the
+   replica with the highest replication offset. Writes to the status are
+   guarded by `resourceVersion`, so a stale operator's write fails.
+2. **The primary holds a Lease.** An instance may run as primary only
+   while it holds the `<name>-primary` Lease. An instance that is the
+   target takes the Lease when it is empty, or after it has watched the
+   Lease's renew time stay unchanged for the lease duration on its own
+   monotonic clock, so clock skew between machines does not shorten the
+   wait. This is CNPG's primary lease
+   (`internal/cmd/manager/instance/run/lease/`).
+3. **The primary fences itself.** A primary that cannot renew its Lease
+   for the renew deadline asks its peers. If a peer cannot be reached or
+   names a different target, it detaches: it points `REPLICAOF` at an
+   unreachable address, which makes its Redis a read-only replica that
+   keeps its data, and it closes its client connections. If every peer
+   agrees with it, it keeps serving, so an API server outage alone stops
+   no healthy primary. Past the deadline it asks before each read of the
+   API server, and it asks every peer at once under one peer timeout, so
+   its writes stop within a peer timeout of the deadline, before the
+   target can take the Lease.
+4. **Redis fences itself too.** With replicas, every instance runs with
+   `min-replicas-to-write` and `min-replicas-max-lag`, so a primary that
+   loses its replicas refuses writes even if its instance manager is
+   stalled (`checkGoodReplicasStatus` in `src/replication.c`).
+5. **No instance starts as primary unless it holds the Lease.** An
+   instance that starts without it starts as a replica of the Lease
+   holder, or detached when there is none. An instance that restarts
+   with no data on disk, because it has no persistent storage or lost
+   its volume, releases the Lease it holds instead of serving an empty
+   dataset as primary. When every instance restarts with no data, the
+   operator starts an empty dataset on instance 0 and sets the
+   condition `DataLost`.
+6. **A planned switchover uses Redis's own `FAILOVER`.** The operator
+   moves `targetPrimary` to a replica. The primary's instance manager
+   runs `FAILOVER TO <ip> <port> TIMEOUT <ms>`, which pauses writes,
+   waits until the replica has acknowledged the primary's whole offset,
+   and only then swaps the roles. If the timeout passes, Redis aborts
+   and nothing changes. Both engines have this command.
+7. **A drain triggers the switchover before eviction.** A
+   PodDisruptionBudget with `minAvailable: 1` covers the primary, so an
+   eviction cannot take it. The operator watches Nodes, and when the
+   primary's node is cordoned it switches over to a replica on a node
+   that is not. The old primary is then a replica, and the eviction
+   proceeds. A primary pod deleted directly asks for the same
+   switchover: its instance manager gets SIGTERM, annotates its pod with
+   `redis.guid.foo/switchover-requested`, and keeps serving until the
+   operator has moved the Lease or 20 seconds have passed.
+8. **Clients connect through a Service.** `<name>-rw` selects the pod
+   that holds the Lease while it is also the target, by a role label the
+   operator writes, and `<name>-ro` selects the replicas. Any Redis
+   client works. A demoted Redis answers writes with `READONLY`, which
+   clients take for an application error, so a primary that steps down
+   closes its clients' connections, as Sentinel does, and they
+   reconnect through the Service. It does so only after the label has
+   left its pod, or they would reconnect to it.
+   [01-high-availability.md](01-high-availability.md) gives the steps.
+
+### What this design costs
+
+- **Detection is slower than Sentinel's.** The operator polls each
+  instance manager, and an unplanned failover waits for the failed
+  primary's Lease to expire. Failover takes about 20 seconds. Sentinel
+  takes 5 to 8. The operator never waits for Kubernetes to mark a node
+  NotReady, which takes 40 to 55 seconds.
+- **No failover while the API server is down.** A primary that its
+  peers agree on keeps serving, but a primary that dies during the
+  outage stays dead until the API server returns. CNPG makes the same
+  choice.
+- **Our code decides.** The Lease protocol follows CNPG's, which CNPG
+  checks with a TLA+ model (`tla/primary-lease`). Its safety holds only
+  for bounded clock skew between machines.
+
+### What users can rely on
+
+- A planned switchover, for a drain or a spec change, loses no write.
+- After an unplanned failover, every write that the client confirmed
+  with `WAIT n`, for `n` at least `minReplicasToWrite` and at least 1,
+  survives. The failover names the next primary only once it has
+  reached enough instances that one of them holds every such write,
+  unless a person forces it
+  ([01-high-availability.md](01-high-availability.md), "The failover
+  quorum"). Writes that no replica acknowledged can be lost: Redis
+  replicates asynchronously, and no design changes that.
+- Two instances never accept writes at once for longer than about the
+  lease duration.
+- An instance that a scale-down removed and a scale-up brought back on
+  its retained volume does not count toward the quorum, and is not
+  promoted, until it has followed a primary again, so a quorum of such
+  instances cannot promote stale data over the primary's writes. The
+  operator records those instances in `status.retiredInstances`
+  before the StatefulSet shrinks, and excludes one only once the
+  StatefulSet no longer holds its ordinal; an
+  instance that restarts on its volume for any other reason counts as
+  before ([01-high-availability.md](01-high-availability.md),
+  "The failover quorum").
+- If the primary's instance manager and a replica's instance manager
+  stall at the same time, the stalled replica does not count toward the
+  quorum. When the instances that answer might lack a confirmed write
+  without it, as with three instances and `WAIT 1`, the failover waits,
+  and the Redis has no primary until a stalled manager answers again.
 
 ## The resource
 
@@ -32,13 +211,13 @@ spec:
   nodeSelector: {}
   tolerations: []
   priorityClassName: ""
-  metrics:                # see "Metrics"
+  metrics:                # see 09-metrics.md
     enabled: true         # default true; false removes the exporter
     image: ""             # default: the operator's DEFAULT_EXPORTER_IMAGE
     checkSingleKeys: []   # keys whose value or length the exporter reports
-  users:                  # ACL users beside the default user; see "Users"
+  users:                  # ACL users beside the default user; see 10-users.md
     - {name: app, password: {secret: app-user, key: password}, rules: "~app:* +@all"}
-  tls:                    # see "TLS"
+  tls:                    # see 11-tls.md
     issuerRef: {name: ca, kind: ClusterIssuer}   # or secret: <name>
     plaintext: false
 status:
@@ -93,7 +272,7 @@ every name starts with the resource's name.
 | PodDisruptionBudget | `<name>-primary` | `minAvailable: 1` on the primary, when the StatefulSet has more than one replica; the operator deletes it when that drops to 1, because it would block every drain of the last pod's node |
 | PodDisruptionBudget | `<name>-replicas` | `minAvailable` of the StatefulSet's replicas less 2 on the replicas, never below 0, so one may go at a time; made for every `Redis`, including one instance. The StatefulSet's replicas are `instances` except during a scale-down (see "Scaling") |
 | Lease | `<name>-primary` | held by the primary's instance manager |
-| Certificate | `<name>-tls` | with `tls.issuerRef` only, for cert-manager; see "TLS" |
+| Certificate | `<name>-tls` | with `tls.issuerRef` only, for cert-manager; see [11-tls.md](11-tls.md) |
 
 Each pod carries the label `redis.guid.foo/cluster` with the resource's
 name. The operator writes the label `redis.guid.foo/role` on each pod,
@@ -516,368 +695,22 @@ replica to switch to, so the operator deletes its only pod. Nothing
 rolls while a failover or switchover runs, while the Lease has no
 holder, or while the StatefulSet has fewer pods than `instances`.
 
-## Events
+## Testing (from `00-design.md`)
 
-The operator posts a Kubernetes Event for each decision a person wants
-to read in `kubectl describe redis`, beside the log line it already
-writes. A condition says what is true now, an Event what just
-happened, and the log keeps the detail.
+Tests run against real servers and fakes of real servers, never mocks:
+real `redis-server` and `valkey-server` processes for the RESP client
+and the instance manager, a fake Kubernetes API server for the operator,
+and `httptest` servers that serve an instance manager's `/status`.
 
-On a `Redis`, it posts one Event for each condition transition: a
-condition that is new, or whose status or reason changed. A condition
-whose message alone changed, such as the count of ready instances, did
-not transition. The Event's reason is the condition's reason, and its
-message is `<Type> is <Status>: <message>`. It also posts one Event for
-each action: `FailoverStarted` with the instance and why,
-`PrimaryChosen` with its offset, `FailoverForced`, `AllInstancesEmpty`,
-`SwitchoverStarted` with its cause (`PodDeleted`, `NodeCordoned`,
-`ScaleDown`, or `Rollout`) in words, `SwitchoverDone`,
-`RolloutStarted`, `RollingInstance` for each pod it deletes,
-`CanaryPromoted`, `CanaryRolledBack`, `RolloutCompleted`,
-`RolloutReverted`, `ReplicaModeStarted`, `PromotionStarted`, and
-`BackupDeleted` for each Backup retention deletes. On a `Backup` it
-posts `Started`, `Completed`, and `Failed`, and on a `ScheduledBackup`
-`BackupCreated`.
-
-A transition to a condition's bad state is a Warning: `Ready` False,
-`DataLost`, `SwitchoverFailed`, and `RolloutFailed` True, and
-`SourceReachable` and `Adopted` False. `Ready` False with
-`InstancesNotReady` is Normal, because each pod of a rollout restarts
-that way, and so is `NoPrimary` before the first primary took the
-Lease, because each new `Redis` starts that way. A failover, the
-instances all restarting empty, and a canary rolled back are Warnings.
-
-The decisions of a pass post their Events, write their log lines, and
-increment `redis_operator_failovers_total` and
-`redis_operator_switchovers_total` only after the status write lands.
-A write that a newer version refused, or that failed, lands nothing,
-and the next pass decides again, so a record made earlier could tell of
-a decision that never took effect, and count it once for each pass that
-tried it. The pod deletes of a rollout post at once,
-because the delete happened whatever the status write does.
-
-An instance manager writes a Backup's end, so the operator learns of it
-from the phase, and remembers the phase it last saw of each Backup. A
-Backup it first sees after it starts is remembered without an Event, so
-a restarted operator does not post again each Backup that finished
-before it. This memory decides only Events.
-
-The Events are core/v1, as liken's `kubernetes/events` package writes
-them, with `reportingComponent` `redis-operator` and the pod's name as
-`reportingInstance`, and no `eventTime`, so the API server does not
-apply the stricter checks of events.k8s.io/v1. A post never slows or
-fails a pass: it puts the Event on a bounded queue and returns, and one
-goroutine writes the queue, each request under a timeout. A full queue
-drops the Event, and the first drop is logged. A write that fails is
-sent again, and after the last attempt the operator logs one line until
-a write succeeds again. An Event in a namespace that is gone or being
-deleted is dropped with no log line. A repeat of the same Event on the
-same object within 10 minutes patches `count` and `lastTimestamp` on
-the Event already written, as client-go's recorder does, so a
-condition that flaps prints one line, such as `(x12 over 8m)`, and
-writes no new object. The API server deletes an Event an hour after its
-last write, so the conditions and the status, not the Events, hold
-what must last. The operator needs `create` and `patch` on `events`.
-
-## Metrics
-
-Each instance pod runs a second container, `metrics`, with
-[redis_exporter](https://github.com/oliver006/redis_exporter). It reads
-its own server at `redis://127.0.0.1:6379`, with the password from
-`<name>-app` in the variable `REDIS_PASSWORD`, and serves on port 9121,
-the container port named `metrics`. Before this, a user ran one
-redis_exporter Deployment per `Redis` pointed at `<name>-rw`, which saw
-only the primary. Beside each instance, every replica reports its own
-link, offset, and memory, and the series keep redis_exporter's names,
-so the dashboards and alert rules written for it work unchanged.
-redis_exporter reads Valkey as it reads Redis, and the e2e scenario
-runs it against both engines.
-
-The operator pins the exporter's image, which `spec.metrics.image`
-overrides. The container requests a little CPU and memory and has a
-memory limit, so an exporter that leaks cannot take the node's memory
-from the server. `spec.metrics.enabled` defaults to true, and false
-leaves the container out. `spec.metrics.checkSingleKeys` passes keys to
-redis_exporter's `-check-single-keys`, joined with commas, so a user can
-alert on a queue's length, such as a Celery `celery` list. The CRD
-refuses a key with a comma, which would split into two.
-
-The exporter counts toward the pod's readiness, as every container
-does, so an exporter that crashes takes its pod out of the Services
-until it restarts, and an exporter image that cannot be pulled holds a
-roll at the first replica. That is the cost of reading each server
-over the loopback from its own pod, and `enabled: false` removes it.
-When a pod waits on a container other than `redis`, the canary's
-failure reason names that container.
-
-Adding the exporter, and any later change to `spec.metrics`, changes
-the pod template, so every existing `Redis` rolls once through
-"Rolling a change" when the operator that adds it first runs.
-
-The instance manager adds no role label to the series. The PodMonitor
-in `deploy/monitoring` copies the pod's `redis.guid.foo/role` into the
-target label `redis_role`, and redis_exporter's `redis_instance_info`
-already carries the server's own view as `role` (`master` or `slave`).
-A query that wants the server's view on another series joins on it:
-
-```promql
-redis_memory_used_bytes * on (namespace, pod) group_left (role) redis_instance_info
-```
-
-The target label is `redis_role`, not `role`, because a target label
-named `role` would rename `redis_instance_info`'s own to
-`exported_role` and break the queries written for redis_exporter.
-
-### The monitoring component
-
-`deploy/monitoring` is a kustomize Component that a cluster with the
-Prometheus Operator takes beside the base. It holds:
-
-- a PodMonitor for the operator's port `metrics`, whose `jobLabel`
-  takes the job from the pods' `app` label, so the rules find
-  `job="redis-operator"` in any namespace;
-- a PodMonitor for every pod with the label `redis.guid.foo/cluster`
-  in every namespace, on the port `metrics`, which adds `redis` from
-  that label and `redis_role` from the role label;
-- a PrometheusRule with the alerts below;
-- a Grafana dashboard, as a ConfigMap labeled `grafana_dashboard` in
-  the namespace `monitoring`: the role of each instance, commands per
-  second, memory against `maxmemory`, clients, replication offsets and
-  lag, the single keys, failovers and switchovers by reason, and the
-  operator's leader and reconcile errors.
-
-| Alert | Expression | For | Why the wait |
-|---|---|---|---|
-| `RedisOperatorNoLeader` | `sum(redis_operator_leader) < 1`, or no series | 5m | a standby takes the Lease within a lease duration |
-| `RedisRepeatedFailovers` | three or more failovers in an hour | 0 | the count is the wait |
-| `RedisDown` | `redis_up == 0` or the exporter's `up == 0` | 5m | a restarting server answers within its liveness window, and a deleted pod's target leaves instead of going down |
-| `RedisNoPrimary` | a `Redis` has targets and none labeled `primary` | 3m | no pod is `primary` during a switchover or a failover, for seconds |
-| `RedisReplicationLinkDown` | `redis_master_link_up == 0` | 5m | every replica detaches during a failover, and a new replica's link is down until its first sync ends |
-| `RedisReplicaLagging` | `redis_connected_slave_lag_seconds > 30` | 5m | a replica acknowledges every second |
-| `RedisMemoryNearMaxmemory` | used over 90% of `maxmemory`, `noeviction` only | 15m | with an eviction policy, a full server is a cache doing its job |
-
-`RedisNoPrimary` reads the role label from `up`, not `redis_up`, so a
-primary whose exporter is down still counts as a primary, and
-`RedisDown` reports the exporter. `RedisRepeatedFailovers` counts
-across every `Redis`, because the operator's counter has no label for
-the `Redis`.
-
-## Users
-
-`spec.users` declares ACL users beside the default user:
-
-```yaml
-spec:
-  users:
-    - name: app
-      password: {secret: app-user, key: password}
-      rules: "~app:* &app:* +@all -@dangerous"
-```
-
-`name` is a word of letters, digits, `.`, `_`, and `-`, and is not
-`default`. `rules` is a string of ACL rules as `ACL SETUSER` and
-`ACL LIST` write them, separated by spaces, with a selector in
-parentheses kept whole. The CRD refuses a rule that sets or clears a
-password (`>`, `<`, `#`, `!`, `nopass`, `resetpass`) and `on`, `off`,
-and `reset`, because the operator sets those itself. A rule the CRD
-cannot check, such as an unknown command, fails when the server reads
-it.
-
-The default user keeps working as before: every command, its password
-in `<name>-app`, and every client that uses that Secret unchanged.
-
-### How the users reach each server
-
-ACL users are not replicated: each server keeps its own. Every instance
-manager therefore sets the users on its own server, on replicas too,
-so a replica that a failover promotes already has them. On each step
-it reads each user's Secret through the API server and runs
-
-    ACL SETUSER <name> reset on #<sha256 of the password> <rules...>
-
-for each user whose password or rules differ from what it last set,
-and `ACL DELUSER` for each user it set that the spec no longer names.
-The command replaces the whole user in one step, so a client never
-sees a half-changed user. A user that a person made with `ACL SETUSER`
-by hand is left alone. The manager remembers what it set for as long
-as the server runs, and a server that restarts starts with a new
-manager, which sets every user again before the server takes a client.
-
-`ACL LOAD` from a file the manager writes was the other way. It
-replaces every user at once, the default user included, so the file
-would have to hold the default user's password and any user a person
-made by hand, and one rule the server refuses blocks every other
-user's change. `ACL SETUSER` changes one user, and a bad rule fails
-only that user.
-
-A change applies within a step of the manager's next read, with no
-restart and no roll: the users are not part of the pod template. The
-manager reads the Secrets on every step, so changing a password in its
-Secret takes effect the same way. Connections that already
-authenticated keep their session, and new connections need the new
-password. A Secret or key that is missing, an empty password, or a
-rule the server refuses leaves that user as the manager last set it,
-or absent, and the manager logs the reason once until it changes.
-
-The instance managers' Role grants `get` on each user's Secret by
-name, as it does for an object store's credentials.
-
-### The operator's own connections
-
-The instance manager, replication, the exporter, and backups keep
-using the default user. They run these commands:
-
-| Who | Commands |
-|---|---|
-| instance manager | `AUTH`, `INFO`, `REPLICAOF`, `CONFIG SET` (`masterauth`, `min-replicas-to-write`, `appendonly`, `port`, `tls-replication`, and the certificate files), `CLIENT PAUSE`, `CLIENT UNPAUSE`, `CLIENT KILL`, `MULTI`, `EXEC`, `DISCARD`, `FAILOVER`, `SHUTDOWN`, `ACL SETUSER`, `ACL DELUSER` |
-| backups | `INFO`, `BGSAVE` |
-| replication (`masterauth`) | `PSYNC`, `REPLCONF`, `PING` |
-| redis_exporter | `INFO`, `CONFIG GET`, `CLIENT LIST`, `SLOWLOG`, `LATENCY`, `SELECT`, `SCAN`, `TYPE`, the length and value reads of `-check-single-keys`, and `EVAL` for its scripts |
-
-A dedicated user with exactly those commands would not narrow what a
-compromised pod can do. The manager writes `requirepass`, so every pod
-holds the default user's password already. Most of these commands are
-`@admin` or `@dangerous` anyway. And during the roll that would bring
-the dedicated user in, a replica on the new revision would
-authenticate as a user that the primary on the old revision does not
-have, and its link would stay down.
-
-### No connection Secret for each user
-
-The operator makes no Secret for each user. It would have to copy a
-password it does not own into a Secret of its own and keep the copy
-current, which takes a watch on Secrets and write access to them. A
-client reads its password from the user's own Secret, and the host and
-port from `<name>-app`:
-`redis://app:<password>@<name>-rw.<namespace>.svc:6379`.
-
-## TLS
-
-```yaml
-spec:
-  tls:
-    issuerRef: {name: ca, kind: ClusterIssuer}   # or secret: cache-tls
-    plaintext: false                              # default false
-```
-
-`tls` names either a cert-manager issuer or a Secret the user keeps,
-with the keys `tls.crt`, `tls.key`, and `ca.crt`, not both.
-
-### Certificates
-
-With `issuerRef`, the operator applies a cert-manager Certificate
-`<name>-tls`, owned by the `Redis`, whose Secret is `<name>-tls`. It
-covers `<name>-rw` and `<name>-ro` as a short name, with the
-namespace, with `.svc`, and with `.svc.cluster.local`, every pod's
-headless name through `*.<name>-nodes` in the same forms, and
-`127.0.0.1`, for `redis-cli` in the container. `kind` is `Issuer` (the
-default) or `ClusterIssuer`. The issuer has to sign names inside the
-cluster, as a CA or a Vault issuer does; an ACME issuer cannot.
-Removing `tls`, or moving to `secret`, deletes the Certificate.
-
-cert-manager is not needed to install the operator or to run a
-`Redis` without `issuerRef`. A `Redis` that names one where
-cert-manager is missing gets no Certificate. The operator logs the
-failed apply with a hint, and the rest of the pass goes on, so a
-running `Redis` keeps failing over while cert-manager is down. Its new
-pods wait for the Secret. The operator's ClusterRole has `create`,
-`patch`, and `delete` on `certificates.cert-manager.io`, which grants
-nothing where the group does not exist.
-
-A user's own Secret must cover the names its clients dial. Neither
-engine checks a peer's name when it replicates, so the instances only
-need the chain to verify against `ca.crt`.
-
-### Ports
-
-TLS is served on port 6380, named `redis-tls`, on the pods and on every
-Service, beside the plaintext port 6379. `tls-auth-clients` is `no`:
-clients authenticate with a password, not a client certificate.
-
-With `plaintext: false`, the instance manager closes port 6379 with
-`CONFIG SET port 0`, but only while every pod of the `Redis` serves
-TLS. While any pod does not, as during the roll that turns TLS on or
-off, it serves 6379 too. A replica on the old revision has no
-certificate and no CA, and must still reach the primary, and an old
-primary's `FAILOVER` must still reach a new replica. The manager reads
-which pods serve TLS from the annotation `redis.guid.foo/tls` on each
-pod, which the pod template sets, so a pod's annotation always matches
-how its manager configured its server. `plaintext` is read from the
-spec at run time, so changing it rolls nothing. Closing a port at run
-time needs Redis 7 or Valkey 7.2 or later.
-
-### Replication and the operator's connections
-
-An instance manager replicates over TLS from a peer when its own pod
-and the peer's both serve TLS, and over plaintext otherwise. It sets
-`tls-replication` to match and names the peer's TLS port, before every
-`REPLICAOF` and `FAILOVER TO`. A holder in replica mode follows its
-source over plaintext; a source that requires TLS is not supported.
-
-The instance manager connects to its own server over TLS when its pod
-serves TLS, and verifies the chain against `ca.crt` without checking
-the name, as the servers do: it dials its own pod's IP, which no
-certificate from cert-manager names. The exporter reads
-`rediss://127.0.0.1:6380` with `-skip-tls-verification`: the
-connection never leaves the pod's network namespace, and verifying it
-would only add a way for the exporter to fail. The operator connects
-to no instance's server.
-
-### Certificate key and protocol versions
-
-The Certificate asks for an ECDSA P-384 key with `rotationPolicy:
-Always`, so each renewal makes a new key. The servers' `tls-protocols`
-is `TLSv1.3` by default, and `TLSv1.2 TLSv1.3` with `spec.tls.minVersion:
-"1.2"`. A server that starts writes the value into its configuration
-file, so a pod that restarts, as every pod does when the operator
-upgrades, serves it from the start. The manager also reads `minVersion`
-from the spec at run time and applies a change to a running server with
-`CONFIG SET tls-protocols`, so changing it restarts nothing. The manager's own client dials only its own pod's
-server and requires TLS 1.3. The exporter on loopback is a Go program
-and negotiates 1.3.
-
-### Certificate rotation
-
-The instance manager reads the Secret through the API server, writes
-`tls.crt`, `tls.key`, and `ca.crt` to `/manager/tls/`, each by a
-rename, and starts the server pointed at them. On each step it reads
-the Secret again, and when it changed, it writes the files and runs
-`CONFIG SET tls-cert-file ... tls-key-file ... tls-ca-cert-file ...`,
-which makes both engines load the files again, even at the same paths.
-New connections get the new certificate, and open ones keep the one
-they started with. The manager also trusts the new `ca.crt` from then
-on. Nothing restarts.
-
-The Secret is read through the API rather than mounted, because the
-kubelet updates a mounted Secret only after up to a minute, and
-because a pod waiting for a missing volume says nothing in its
-`Redis`'s logs. A manager whose Secret is missing logs that it waits
-for it, and starts its server once it appears.
-
-### The connection Secret
-
-With TLS, `<name>-app` also holds `tls-port`, `tls-uri`, and
-`tls-ro-uri`, with `rediss://` and port 6380. While `plaintext` is
-true, `port`, `uri`, and `ro-uri` stay on 6379. With `plaintext:
-false` they equal the TLS keys, since 6379 is closed. The operator
-rewrites these keys whenever `tls` changes, and keeps the password.
-`<name>-app` holds no CA: a client trusts the issuer's CA, and must
-not mount the server's Secret, which holds its private key.
-
-### Turning TLS on for an existing Redis
-
-Adding `tls` changes the pod template, so every pod rolls once, and
-replication keeps working throughout by the rule in "Ports". Clients
-that read `uri` move to `rediss://` at once if `plaintext` is false. To
-move them over without an outage:
-
-1. Set `tls` with `plaintext: true`, and wait for the roll.
-2. Point the clients at `tls-uri` with the CA.
-3. Set `plaintext: false`, which closes 6379 within a step and rolls
-   nothing.
-
-Removing `tls` rolls the pods back, and each one reopens 6379 as soon
-as it sees a pod without TLS.
+The end-to-end suite (`make e2e`) runs a k3s cluster of four nodes in
+Docker, in CI, against each engine. Its chaos tests kill the primary,
+stop the operator and kill the primary, drain the primary's node, freeze
+the primary's processes for longer than the lease duration, and
+partition the primary from the API server and its peers, while a writer
+confirms each write with `WAIT 1`. Each test checks that the counter is
+at least the highest confirmed value and that the writer confirms new
+writes again. No test yet checks that two instances never accepted
+writes at once.
 
 ## Tests
 

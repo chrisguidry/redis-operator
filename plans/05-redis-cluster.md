@@ -8,7 +8,8 @@ server's memory, or write load that one primary cannot carry.
 This is a stub. Nothing here is designed or built yet; the design
 starts in conversation with the maintainer.
 
-[00-design.md](00-design.md) made `RedisCluster` a kind of its own,
+The design made `RedisCluster` a kind of its own
+([01-high-availability.md](completed/01-high-availability.md), "Resources"),
 because sharding changes the client contract: a client must follow
 `MOVED` and `ASK` redirects, and a command across slots fails with
 `CROSSSLOT`. It left open whether sharded mode should fail over under

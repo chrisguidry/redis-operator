@@ -1,7 +1,7 @@
 package main
 
 // The metrics exporter that runs beside each instance.
-// plans/completed/01-high-availability.md describes it.
+// plans/completed/09-metrics.md describes it.
 
 type MetricsSpec struct {
 	// Enabled is true when left out, so every Redis has metrics unless

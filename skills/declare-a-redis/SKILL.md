@@ -110,7 +110,8 @@ with the password from `cache-app`, and serves on port 9121, the
 container port named `metrics`, with redis_exporter's series names:
 `redis_up`, `redis_memory_used_bytes`, `redis_memory_max_bytes`,
 `redis_connected_clients`, `redis_connected_slaves`,
-`redis_master_repl_offset`, and the rest. Every instance reports
+`redis_master_repl_offset`, and the rest, so dashboards and alert rules
+written for redis_exporter work on them. Every instance reports
 itself, so a replica's link and lag are visible, not only the
 primary's. redis_exporter reads Valkey too.
 
@@ -217,7 +218,8 @@ copy of the password, because a pod cannot read a Secret in another
 namespace. In a namespace that denies ingress by default, the Redis
 pods need a NetworkPolicy that admits the client on 6379.
 
-Send writes to `cache-rw` and reads that may lag to `cache-ro`.
+Any Redis client works, and none needs Sentinel support. Send writes
+to `cache-rw` and reads that may lag to `cache-ro`.
 `cache-ro` has no endpoints when `instances` is 1.
 
 A pod carries the label `redis.guid.foo/role: primary` only while it
