@@ -19,6 +19,8 @@ ran.  The directory that a plan is in shows its status:
 
 A plan closes in the commit that builds it.  That commit moves the plan
 to `completed/`, dates its header, and states what the tests showed.
+It does not wait for a release or for a test that can run only after
+the merge.  A follow-up change fixes what those find.
 
 A new plan takes the next number after the highest one that this
 directory has ever held, which includes each plan that was deleted.
