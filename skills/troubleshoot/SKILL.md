@@ -476,7 +476,13 @@ restore failures.
 
 The [monitoring component](../install/SKILL.md#the-monitoring-component)
 in `deploy/monitoring` adds these alerts. Each instance alert has
-the labels `namespace`, `redis`, and `pod`.
+the labels `namespace`, `redis`, and `pod`. An alert's `summary` is the
+same for every alert of its rule, so it can title a group of them, and
+its `subject` annotation names the one it is about: the pod, as
+`<namespace>/<pod>`, for an instance alert, and the `Redis`, as
+`<namespace>/<redis>`, for `RedisNoPrimary` and `RedisReplicaLagging`.
+The operator's own alerts have no subject. The `description` names
+the rest.
 
 **`RedisOperatorNoLeader`**: no operator replica has led for 5
 minutes, or [Prometheus](https://prometheus.io/) scrapes none. Nothing

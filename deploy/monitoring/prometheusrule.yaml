@@ -36,9 +36,11 @@ spec:
           labels:
             severity: warning
           annotations:
-            summary: redis-operator failed over {{ $value | humanize }} times in an hour
+            summary: redis-operator keeps failing over
             description: >-
-              Failovers start when a primary cannot be reached. Several in
+              The operator failed over {{ $value | printf "%.0f" }} times
+              in the last hour, across every Redis it runs. Failovers
+              start when a primary cannot be reached. Several in
               an hour mean a primary keeps dying or keeps losing the
               network. The operator's log names each Redis it failed
               over.
@@ -53,11 +55,13 @@ spec:
           labels:
             severity: critical
           annotations:
-            summary: Redis {{ $labels.namespace }}/{{ $labels.redis }} instance {{ $labels.pod }} is down
+            summary: A Redis instance is down
+            subject: "{{ $labels.namespace }}/{{ $labels.pod }}"
             description: >-
-              Either the exporter in {{ $labels.pod }} cannot reach its
-              server (redis_up is 0), or Prometheus cannot scrape the
-              exporter (up is 0).
+              Instance {{ $labels.pod }} of Redis
+              {{ $labels.namespace }}/{{ $labels.redis }} is down: either
+              its exporter cannot reach its server (redis_up is 0), or
+              Prometheus cannot scrape the exporter (up is 0).
 
         # During a switchover or a failover no pod carries the primary
         # label, and that lasts seconds.
@@ -69,9 +73,11 @@ spec:
           labels:
             severity: critical
           annotations:
-            summary: Redis {{ $labels.namespace }}/{{ $labels.redis }} has no primary
+            summary: A Redis has no primary
+            subject: "{{ $labels.namespace }}/{{ $labels.redis }}"
             description: >-
-              No instance of {{ $labels.redis }} has carried the label
+              No instance of Redis {{ $labels.namespace }}/{{ $labels.redis }}
+              has carried the label
               redis.guid.foo/role=primary for three minutes, so
               {{ $labels.redis }}-rw has no endpoint and every write fails.
               Read the Redis's Ready condition and status.targetPrimary.
@@ -85,11 +91,14 @@ spec:
           labels:
             severity: warning
           annotations:
-            summary: Redis {{ $labels.namespace }}/{{ $labels.redis }} instance {{ $labels.pod }} is not replicating
+            summary: A Redis instance is not replicating
+            subject: "{{ $labels.namespace }}/{{ $labels.pod }}"
             description: >-
-              {{ $labels.pod }} has had no link to {{ $labels.master_host }}
-              for five minutes. Its data falls behind, and the primary does
-              not count it toward minReplicasToWrite.
+              Instance {{ $labels.pod }} of Redis
+              {{ $labels.namespace }}/{{ $labels.redis }} has had no link
+              to {{ $labels.master_host }} for five minutes. Its data falls
+              behind, and the primary does not count it toward
+              minReplicasToWrite.
 
         # A replica acknowledges the primary every second. The label
         # names the replica by its address, from the primary's view.
@@ -99,9 +108,11 @@ spec:
           labels:
             severity: warning
           annotations:
-            summary: A replica of Redis {{ $labels.namespace }}/{{ $labels.redis }} is {{ $value | humanizeDuration }} behind
+            summary: A Redis replica is behind its primary
+            subject: "{{ $labels.namespace }}/{{ $labels.redis }}"
             description: >-
-              The replica at {{ $labels.slave_ip }} has not acknowledged
+              The replica of Redis {{ $labels.namespace }}/{{ $labels.redis }}
+              at {{ $labels.slave_ip }} has not acknowledged
               the primary {{ $labels.pod }} for {{ $value | humanizeDuration }}.
               A switchover does not pick it, and if every replica lags,
               the primary refuses writes with NOREPLICAS.
@@ -117,8 +128,12 @@ spec:
           labels:
             severity: warning
           annotations:
-            summary: Redis {{ $labels.namespace }}/{{ $labels.redis }} instance {{ $labels.pod }} is {{ $value | humanizePercentage }} of maxmemory
+            summary: A Redis instance is near maxmemory
+            subject: "{{ $labels.namespace }}/{{ $labels.pod }}"
             description: >-
-              With maxmemoryPolicy noeviction, the server refuses every
-              write that needs memory once it reaches maxmemory. Raise
+              Instance {{ $labels.pod }} of Redis
+              {{ $labels.namespace }}/{{ $labels.redis }} uses
+              {{ $value | humanizePercentage }} of maxmemory. With
+              maxmemoryPolicy noeviction, the server refuses every write
+              that needs memory once it reaches maxmemory. Raise
               spec.memory, which maxmemory follows, or delete data.
